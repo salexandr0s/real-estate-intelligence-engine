@@ -322,13 +322,13 @@ async function downloadRemoteDocument(params: {
   );
 }
 
-async function downloadDocument(params: {
+export async function downloadDocument(params: {
   url: string;
   storageKey: string | null;
   mimeType: string | null;
   listing: ListingRow;
   source: SourceRow;
-}): Promise<{ buffer: Buffer; mimeType: string | null; finalUrl: string }> {
+}): Promise<{ buffer: Buffer; mimeType: string | null; finalUrl: string } | null> {
   const config = loadConfig();
   const storagePath = params.storageKey ? join(config.artifacts.dir, params.storageKey) : null;
 
@@ -361,6 +361,9 @@ async function downloadDocument(params: {
       }
     }
   }
+
+  // A queued job may outlive access approval. A cache miss must stop before DNS lookup.
+  if (params.source.legalStatus === 'disabled') return null;
 
   return downloadRemoteDocument({
     url: params.url,
@@ -417,7 +420,7 @@ export function createDocumentWorker(): Worker<DocumentProcessingJobData> {
         return;
       }
 
-      log.info('Downloading document', {
+      log.info('Loading document', {
         documentId,
         url: doc.url,
         documentType: doc.documentType,
@@ -436,6 +439,10 @@ export function createDocumentWorker(): Worker<DocumentProcessingJobData> {
           listing,
           source,
         });
+        if (download === null) {
+          log.info('Source access disabled, leaving document pending', { documentId });
+          return;
+        }
         buffer = download.buffer;
         mimeType = download.mimeType;
         finalUrl = download.finalUrl;
