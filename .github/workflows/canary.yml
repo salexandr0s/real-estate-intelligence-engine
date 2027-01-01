@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: 'Source code to canary (leave empty for all)'
+        description: 'Source code to canary (leave empty for all five enabled canaries)'
         required: false
 
 env:
@@ -22,13 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep RE/MAX out of scheduled and manual crawls pending authorized access.
         source:
           - willhaben
           - immoscout24
           - wohnnet
           - derstandard
           - findmyhome
-          - remax
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
