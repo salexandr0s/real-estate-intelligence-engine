@@ -52,11 +52,13 @@ describe('bootstrapDefaults', () => {
 
     expect(await query('SELECT id, email FROM app_users')).toEqual([{ id: '1', email: null }]);
     expect(await countRows('sources')).toBe(DEFAULT_SOURCE_SEEDS.length);
-    expect(await sources.findByCode('remax')).toMatchObject({
-      isActive: false,
-      legalStatus: 'disabled',
-      config: { disabledReason: expect.stringContaining('authorization') },
-    });
+    for (const code of ['derstandard', 'remax']) {
+      expect(await sources.findByCode(code)).toMatchObject({
+        isActive: false,
+        legalStatus: 'disabled',
+        config: { disabledReason: expect.stringContaining('authorization') },
+      });
+    }
     expect(await countRows('pois')).toBe(poiCount);
   });
 

@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateOutboundUrl } from '@immoradar/alerts';
+import { resetConfig } from '@immoradar/config';
 import type { ListingRow, SourceRow } from '@immoradar/contracts';
-import { buildAllowedDocumentHosts, isAcceptedDocumentContentType } from './document-worker.js';
+import {
+  buildAllowedDocumentHosts,
+  downloadDocument,
+  isAcceptedDocumentContentType,
+} from './document-worker.js';
+
+vi.mock('@immoradar/alerts', () => ({ validateOutboundUrl: vi.fn() }));
 
 function makeListing(overrides: Partial<ListingRow> = {}): ListingRow {
   return {
@@ -104,6 +115,52 @@ function makeSource(overrides: Partial<SourceRow> = {}): SourceRow {
     ...overrides,
   };
 }
+
+describe('document access after a source pause', () => {
+  const url = 'https://www.example.com/plan.png';
+  const plan = { url, storageKey: 'plan.png', mimeType: 'image/png', listing: makeListing() };
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'immoradar-document-'));
+    vi.stubEnv('ARTIFACTS_DIR', dir);
+    resetConfig();
+    vi.stubGlobal('fetch', vi.fn());
+    vi.mocked(validateOutboundUrl).mockClear();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    resetConfig();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each(['derstandard', 'remax'])('keeps %s offline even on a cache miss', async (code) => {
+    const source = makeSource({ code, isActive: false, legalStatus: 'disabled' });
+    await expect(downloadDocument({ ...plan, source })).resolves.toBeNull();
+    await writeFile(join(dir, plan.storageKey), 'cached');
+    const cached = await downloadDocument({ ...plan, source });
+    expect(cached?.buffer.toString()).toBe('cached');
+    expect(validateOutboundUrl).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('still downloads an approved source’s missing document', async () => {
+    const source = makeSource({ legalStatus: 'approved' });
+    vi.mocked(validateOutboundUrl).mockResolvedValueOnce({
+      ok: true,
+      url: new URL(url),
+      hostname: 'www.example.com',
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response('remote', { headers: { 'content-type': plan.mimeType } }),
+    );
+    const remote = await downloadDocument({ ...plan, source });
+    expect(remote?.buffer.toString()).toBe('remote');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
 
 describe('buildAllowedDocumentHosts', () => {
   it('includes the canonical host, source base URL host, and allowlisted document hosts', () => {

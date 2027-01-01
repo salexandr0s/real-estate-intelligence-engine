@@ -34,16 +34,19 @@ vi.mock('@immoradar/scraper-core', () => ({
   getAdapter: mocks.getAdapter,
 }));
 
-it('skips an explicitly queued RE/MAX check after a pause instead of probing another site', async () => {
-  createCanaryWorker();
-  if (!mocks.process) throw new Error('Canary worker missing');
+it.each(['derstandard', 'remax'])(
+  'skips an explicitly queued %s check after a pause without probing another site',
+  async (sourceCode) => {
+    createCanaryWorker();
+    if (!mocks.process) throw new Error('Canary worker missing');
 
-  await mocks.process({ data: { triggeredBy: 'manual', sourceCode: 'remax' } });
+    await mocks.process({ data: { triggeredBy: 'manual', sourceCode } });
 
-  expect(mocks.getAdapter).not.toHaveBeenCalled();
-  expect(mocks.launch).not.toHaveBeenCalled();
-  expect(mocks.insert).not.toHaveBeenCalled();
-});
+    expect(mocks.getAdapter).not.toHaveBeenCalled();
+    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+  },
+);
 
 describe('canary worker normalizer coverage', () => {
   it('exposes the Edikte mapper from normalization for canary use', () => {

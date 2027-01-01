@@ -98,21 +98,27 @@ describe('migration quality', () => {
     });
   });
 
-  describe('RE/MAX access on upgrade', () => {
-    const pause = readFileSync('packages/db/migrations/032-pause-remax.sql', 'utf8');
+  describe.each([
+    ['remax', '032-pause-remax.sql'],
+    ['derstandard', '033-pause-derstandard.sql'],
+  ])('%s access on upgrade', (code, filename) => {
+    const pause = readFileSync(`packages/db/migrations/${filename}`, 'utf8');
+    const readSource = () => query('SELECT * FROM sources WHERE code = $1', [code]);
 
-    it('pauses only the old RE/MAX default and preserves its crawl settings', async () => {
+    it('pauses only the old default and preserves its crawl settings', async () => {
       await seed();
-      await query(`UPDATE sources SET is_active = TRUE, legal_status = 'review_required',
-                   config = config - 'disabledReason' WHERE code = 'remax'`);
-      const readOthers = () => query(`SELECT * FROM sources WHERE code <> 'remax' ORDER BY code`);
+      await query(
+        `UPDATE sources SET is_active = TRUE, legal_status = 'review_required',
+         config = config - 'disabledReason' WHERE code = $1`,
+        [code],
+      );
+      const readOthers = () =>
+        query('SELECT * FROM sources WHERE code <> $1 ORDER BY code', [code]);
       const others = await readOthers();
 
       await query(pause);
 
-      expect(
-        await query(`SELECT is_active, legal_status, config FROM sources WHERE code = 'remax'`),
-      ).toMatchObject([
+      expect(await readSource()).toMatchObject([
         {
           is_active: false,
           legal_status: 'disabled',
@@ -125,13 +131,26 @@ describe('migration quality', () => {
       expect(await readOthers()).toEqual(others);
     });
 
+    it('preserves an earlier pause reason when access is still under review', async () => {
+      await seed();
+      await query(
+        `UPDATE sources SET is_active = FALSE, legal_status = 'review_required',
+         config = config || '{"disabledReason":"Owner pause"}' WHERE code = $1`,
+        [code],
+      );
+      await query(pause);
+      expect(await readSource()).toMatchObject([
+        { is_active: false, legal_status: 'disabled', config: { disabledReason: 'Owner pause' } },
+      ]);
+    });
+
     it.each(['approved', 'disabled'])('respects an existing %s decision', async (status) => {
       await seed();
-      await query(`UPDATE sources SET legal_status = $1, is_active = $2 WHERE code = 'remax'`, [
+      await query('UPDATE sources SET legal_status = $1, is_active = $2 WHERE code = $3', [
         status,
         status === 'approved',
+        code,
       ]);
-      const readSource = () => query(`SELECT * FROM sources WHERE code = 'remax'`);
       const before = await readSource();
       await query(pause);
       expect(await readSource()).toEqual(before);
