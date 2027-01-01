@@ -1,8 +1,8 @@
 /**
  * Navigation for pages whose HTML gets captured.
  *
- * Waits for DOMContentLoaded instead of network idle, because ad-heavy listing sites keep the
- * network busy and never go idle. A block or outage status throws, so a block page is never parsed
+ * Normally waits for DOMContentLoaded. Server-rendered searches can opt into the earlier
+ * interactive state. A block or outage status throws, so a block page is never parsed
  * as a listing. A missing selector is reported in the result and never throws.
  */
 
@@ -21,8 +21,13 @@ export interface CaptureResponse {
 export interface CapturePage {
   goto(
     url: string,
-    options?: { waitUntil?: 'domcontentloaded'; timeout?: number },
+    options?: { waitUntil?: 'domcontentloaded' | 'commit'; timeout?: number },
   ): Promise<CaptureResponse | null>;
+  waitForFunction(
+    expression: string,
+    arg?: undefined,
+    options?: { timeout?: number },
+  ): Promise<unknown>;
   waitForSelector(
     selector: string,
     options?: { state?: 'attached'; timeout?: number },
@@ -97,13 +102,23 @@ export async function navigateForCapture(
   plan: RequestPlan,
   opts: NavigateForCaptureOptions,
 ): Promise<CaptureNavigation> {
+  const started = Date.now();
   const response = await page.goto(plan.url, {
-    waitUntil: 'domcontentloaded',
+    waitUntil: plan.waitForInteractive ? 'commit' : 'domcontentloaded',
     ...(opts.navigationTimeoutMs !== undefined ? { timeout: opts.navigationTimeoutMs } : {}),
   });
   const status = response ? response.status() : null;
   if (status !== null && isBlockOrOutage(status)) {
     throw new HttpStatusError(status, page.url());
+  }
+
+  if (plan.waitForInteractive) {
+    if (!response) throw new Error('Network error: no document response');
+    // A selector can match the first card before later cards and pagination have arrived.
+    // The browser becomes interactive after parsing the document, before deferred scripts run.
+    const budget = opts.navigationTimeoutMs;
+    const timeout = budget ? Math.max(1, budget - (Date.now() - started)) : budget;
+    await page.waitForFunction('document.readyState !== "loading"', undefined, { timeout });
   }
 
   let selectorFound: boolean | null = null;

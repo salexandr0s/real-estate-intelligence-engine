@@ -36,6 +36,8 @@ export class FindMyHomeAdapter implements SourceAdapter<
     return [
       {
         url: url.toString(),
+        // All cards and the pager arrive in the HTML, before deferred scripts finish.
+        waitForInteractive: true,
         waitForSelector: 'h3.obj_list',
         waitForTimeout: 5000,
         metadata: { page: 1 },

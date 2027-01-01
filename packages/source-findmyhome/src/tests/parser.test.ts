@@ -151,16 +151,20 @@ describe('Discovery page parsing', () => {
     expect(second.detailUrl).not.toContain('?tl=1');
   });
 
-  it('detects pagination when more items available', () => {
-    const html = loadFixture('discovery-page.html');
-    const result = parseDiscoveryPage(html, 'findmyhome', {
-      url: 'https://www.findmyhome.at/immobiliensuche?seite=1',
-      metadata: { page: 1 },
+  it('waits for the parsed search document on the first and subsequent pages', async () => {
+    const adapter = new FindMyHomeAdapter();
+    const [plan] = await adapter.buildDiscoveryRequests({ name: 'test', sourceCode: 'findmyhome' });
+    const url = 'https://www.findmyhome.at/immo/wohnung-kaufen/wien';
+    expect(plan).toMatchObject({ url, waitForInteractive: true, waitForSelector: 'h3.obj_list' });
+    const result = parseDiscoveryPage(loadFixture('discovery-page.html'), 'findmyhome', plan!);
+    expect(result.nextPagePlan).toMatchObject({
+      url: url + '?entry=20',
+      waitForInteractive: true,
+      metadata: { page: 2 },
     });
-
-    expect(result.nextPagePlan).not.toBeNull();
-    expect(result.nextPagePlan!.url).toContain('entry=20');
-    expect(result.nextPagePlan!.metadata?.['page']).toBe(2);
+    expect(await adapter.buildDetailRequest(result.items[0]!)).not.toHaveProperty(
+      'waitForInteractive',
+    );
   });
 
   it('returns nextPagePlan when more pages exist', () => {

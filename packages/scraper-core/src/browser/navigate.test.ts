@@ -26,8 +26,10 @@ type WaitOutcome = 'attached' | 'timeout' | Error;
 
 function fakePage(status: number | null, waits: WaitOutcome[]) {
   const goto = vi.fn(
-    async (_url: string, _options?: { waitUntil?: 'domcontentloaded'; timeout?: number }) =>
-      status === null ? null : { status: () => status },
+    async (
+      _url: string,
+      _options?: { waitUntil?: 'domcontentloaded' | 'commit'; timeout?: number },
+    ) => (status === null ? null : { status: () => status }),
   );
   const waitForSelector = vi.fn(
     async (_selector: string, _options?: { state?: 'attached'; timeout?: number }) => {
@@ -37,7 +39,8 @@ function fakePage(status: number | null, waits: WaitOutcome[]) {
       return {};
     },
   );
-  return { goto, waitForSelector, url: () => FINAL_URL };
+  const waitForFunction = vi.fn(async (_expression: string) => ({}));
+  return { goto, waitForFunction, waitForSelector, url: () => FINAL_URL };
 }
 
 describe('navigateForCapture', () => {
@@ -97,7 +100,66 @@ describe('navigateForCapture', () => {
       timeout: 5000,
     });
     expect(consent.dismiss).not.toHaveBeenCalled();
+    expect(page.waitForFunction).not.toHaveBeenCalled();
   });
+
+  it('checks status and waits for a parsed document before matching server-rendered cards', async () => {
+    const page = fakePage(200, ['attached']);
+    const result = await navigateForCapture(
+      page,
+      { ...plan, waitForInteractive: true },
+      {
+        sourceCode: 'findmyhome',
+        navigationTimeoutMs: 30_000,
+      },
+    );
+
+    expect(page.goto).toHaveBeenCalledWith(plan.url, { waitUntil: 'commit', timeout: 30_000 });
+    expect(page.waitForFunction).toHaveBeenCalledWith(
+      'document.readyState !== "loading"',
+      undefined,
+      {
+        timeout: expect.any(Number),
+      },
+    );
+    expect(page.waitForFunction).toHaveBeenCalledBefore(page.waitForSelector);
+    expect(result).toMatchObject({ status: 200, selectorFound: true });
+  });
+
+  it('never accepts a partial document just because the first card is attached', async () => {
+    const page = fakePage(200, ['attached']);
+    const timeout = new FakeTimeoutError();
+    page.waitForFunction.mockRejectedValueOnce(timeout);
+    await expect(
+      navigateForCapture(
+        page,
+        { ...plan, waitForInteractive: true },
+        {
+          sourceCode: 'findmyhome',
+        },
+      ),
+    ).rejects.toBe(timeout);
+    expect(page.waitForSelector).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 403, 429, 503])(
+    'stops at commit on missing or blocked response %s',
+    async (status) => {
+      const page = fakePage(status, ['attached']);
+      const error = await navigateForCapture(
+        page,
+        { ...plan, waitForInteractive: true },
+        {
+          sourceCode: 'findmyhome',
+        },
+      ).catch((err: unknown) => err);
+      expect(classifyScraperError(error)).toBe(
+        status === null ? 'transient_network' : 'soft_anti_bot',
+      );
+      expect(page.waitForFunction).not.toHaveBeenCalled();
+      expect(page.waitForSelector).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { second: 'timeout' as const, selectorFound: false },
