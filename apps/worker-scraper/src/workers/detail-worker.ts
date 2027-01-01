@@ -203,7 +203,7 @@ export function createDetailWorker(deps: ScraperWorkerDeps): Worker<DetailJobDat
         navigationTimeoutMs: config.playwright.navigationTimeoutMs,
       });
       const html = await page.content();
-      // The status is the site's own answer that the listing is gone, whatever the page says.
+      // Check for a challenge before treating a 404 or 410 as evidence about the requested page.
       const gone = navigation.status === 404 || navigation.status === 410;
       // Sent on to processing, a blank page would count as a fetch that found no listing.
       if (!gone && isEmptyDocument(html)) throw new EmptyPageError();
@@ -214,10 +214,14 @@ export function createDetailWorker(deps: ScraperWorkerDeps): Worker<DetailJobDat
         scrapeRunId,
       };
       const capture = await adapter.extractDetailPage(detailContext);
-      const availability = gone ? 'not_found' : adapter.detectAvailability(detailContext).status;
-      if (availability === 'blocked' || capture.extractionStatus === 'blocked') {
+      const detected =
+        capture.availabilityStatus ?? adapter.detectAvailability(detailContext).status;
+      if (detected === 'blocked' || capture.extractionStatus === 'blocked') {
         throw new BlockedPageError();
       }
+      const availability = gone ? 'not_found' : detected;
+      // Recommendations on a 404 page must never redirect the withdrawal to another listing.
+      if (gone) capture.extractionStatus = 'not_found';
 
       const htmlStorageKey =
         capture.extractionStatus === 'parse_failed' && !gone
@@ -256,7 +260,7 @@ export function createDetailWorker(deps: ScraperWorkerDeps): Worker<DetailJobDat
         DEFAULT_JOB_RETRY_OPTS,
       );
       circuitBreaker.recordSuccess(sourceCode);
-      log.info('Detail page captured', {
+      log.info('Detail response queued for ingestion', {
         sourceCode,
         detailUrl,
         status: navigation.status,

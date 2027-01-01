@@ -19,6 +19,7 @@
  *   npx tsx scripts/canary-crawl.ts --source immoscout24 --pages 2
  */
 
+import { writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext } from 'playwright';
 
@@ -27,6 +28,8 @@ import {
   PerDomainRateLimiter,
   pageNavigationDelay,
   classifyScraperError,
+  assertCanaryDetail,
+  HttpStatusError,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
   pickRandomViewport,
@@ -78,6 +81,40 @@ function describeNavigation(nav: CaptureNavigation): string {
 function describeFailure(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   return `FAILED ${classifyScraperError(err)}: ${message}`;
+}
+
+// Flush each event so an interrupted crawl still leaves diagnostics. Only record structure
+// and outcomes: page text, URLs, request headers and exception messages stay out of artifacts.
+function report(event: Record<string, string | number | boolean | null>): void {
+  const path = process.env.CANARY_REPORT_PATH;
+  if (path)
+    writeFileSync(path, JSON.stringify(event) + '\n', {
+      flag: event.stage === 'start' ? 'w' : 'a',
+      mode: 0o600,
+    });
+}
+
+function pageShape(nav: CaptureNavigation, plan: RequestPlan, html: string) {
+  return {
+    status: nav.status,
+    selectorFound: nav.selectorFound,
+    redirected: nav.finalUrl !== plan.url,
+    bytes: Buffer.byteLength(html),
+    hasHeading: /<h1\b/i.test(html),
+    hasJsonLd: /application\/ld\+json/i.test(html),
+    hasGraph: /"@graph"\s*:/i.test(html),
+  };
+}
+
+function reportFailure(stage: string, index: number, err: unknown) {
+  const errorClass = classifyScraperError(err);
+  report({
+    stage,
+    index,
+    errorClass,
+    ...(err instanceof HttpStatusError && { status: err.statusCode }),
+  });
+  return errorClass;
 }
 
 // ── Crawl ───────────────────────────────────────────────────────────────────
@@ -141,6 +178,7 @@ async function crawl(
     try {
       const nav = await navigateForCapture(page, plan, { sourceCode });
       const html = await page.content();
+      report({ stage: 'list', index: n, ...pageShape(nav, plan, html) });
       const result = await adapter.extractDiscoveryPage({
         page,
         requestPlan: { ...plan, metadata: { ...plan.metadata, html } },
@@ -150,6 +188,7 @@ async function crawl(
       // As in the discovery worker, an empty challenge page fails instead of reading as an
       // empty search.
       throwIfBlockedSearchPage(result.items.length, html);
+      report({ stage: 'discovery', index: n, items: result.items.length });
 
       counts.listPages++;
       counts.listingsFound += result.items.length;
@@ -160,7 +199,10 @@ async function crawl(
 
       if (result.items.length > 0) next = result.nextPagePlan;
     } catch (err) {
+      reportFailure('list', n, err);
       console.log(`list ${n}: ${describeFailure(err)} ${plan.url}`);
+      // Stop even if a previous page had enough items to sample.
+      return counts;
     }
   }
 
@@ -176,15 +218,17 @@ async function crawl(
       const plan = (await adapter.buildDetailRequest(item)) ?? { url: item.detailUrl };
       const nav = await navigateForCapture(page, plan, { sourceCode });
       const html = await page.content();
+      report({ stage: 'detail', index: n, ...pageShape(nav, plan, html) });
       // The same context the detail worker gives the parser
       const detailContext = {
         page,
-        requestPlan: { url: plan.url, metadata: { html } },
+        requestPlan: { ...plan, metadata: { ...plan.metadata, html } },
         sourceCode,
         scrapeRunId: 0,
       };
       const capture = await adapter.extractDetailPage(detailContext);
-      const availability = adapter.detectAvailability(detailContext);
+      capture.responseStatus = nav.status;
+      capture.availabilityStatus ??= adapter.detectAvailability(detailContext).status;
 
       const discoveryKey = item.externalId ? `${sourceCode}:${item.externalId}` : null;
       const detailKey = adapter.deriveSourceListingKey(capture);
@@ -195,10 +239,19 @@ async function crawl(
       const payload = (capture.payload ?? {}) as Record<string, unknown>;
       // A developer project's lowest unit price, kept apart from the asking price
       const priceFrom = payload.priceFromRaw ?? null;
+      report({
+        stage: 'extraction',
+        index: n,
+        extraction: capture.extractionStatus,
+        availability: capture.availabilityStatus,
+        keyMatch: discoveryKey === detailKey,
+        hasTitle: Boolean(payload.titleRaw),
+        hasPrice: payload.priceRaw != null || priceFrom != null,
+      });
 
       console.log(`detail ${n}: ${describeNavigation(nav)} ${keys} ${nav.finalUrl}`);
       console.log(
-        `  extraction=${capture.extractionStatus} availability=${availability.status}` +
+        `  extraction=${capture.extractionStatus} availability=${capture.availabilityStatus}` +
           ` title=${JSON.stringify(payload.titleRaw ?? null)}` +
           ` price=${JSON.stringify(payload.priceRaw ?? null)}` +
           (priceFrom != null ? ` priceFrom=${JSON.stringify(priceFrom)}` : '') +
@@ -212,9 +265,11 @@ async function crawl(
           ` geo=${payload.latRaw != null && payload.lonRaw != null ? 'yes' : 'no'}`,
       );
 
-      if (capture.extractionStatus === 'captured') counts.detailCaptured++;
+      assertCanaryDetail(capture, discoveryKey, detailKey);
+      counts.detailCaptured++;
     } catch (err) {
       console.log(`detail ${n}: ${describeFailure(err)} ${item.detailUrl}`);
+      if (reportFailure('detail', n, err) === 'soft_anti_bot') break;
     }
   }
 
@@ -239,6 +294,7 @@ async function main(): Promise<void> {
     `Canary for ${sourceCode}: up to ${pages} list page(s) and ${MAX_DETAIL_SAMPLES} detail pages\n`,
   );
 
+  report({ stage: 'start', sourceCode, parserVersion: adapter.parserVersion, pages });
   const startTime = Date.now();
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
@@ -269,6 +325,7 @@ async function main(): Promise<void> {
   const successRate =
     counts.detailAttempted > 0 ? counts.detailCaptured / counts.detailAttempted : 0;
   const passed = successRate >= SUCCESS_THRESHOLD;
+  report({ stage: 'summary', ...counts, passed });
 
   console.log('\n=== Canary Crawl Report ===');
   console.log(`Source:           ${sourceCode}`);
@@ -286,5 +343,6 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   console.error('Fatal error:', err);
+  reportFailure('fatal', 0, err);
   process.exit(1);
 });

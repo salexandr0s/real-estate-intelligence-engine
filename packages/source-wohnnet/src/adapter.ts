@@ -19,7 +19,7 @@ const SEARCH_PATH = '/immobilien/eigentumswohnungen/wien';
 export class WohnnetAdapter implements SourceAdapter<WohnnetDiscoveryItem, WohnnetDetailDTO> {
   readonly sourceCode = 'wohnnet';
   readonly sourceName = 'wohnnet.at';
-  readonly parserVersion = 2;
+  readonly parserVersion = 3;
 
   async buildDiscoveryRequests(_profile: CrawlProfile): Promise<RequestPlan[]> {
     const url = new URL(SEARCH_PATH, BASE_URL);
@@ -53,7 +53,7 @@ export class WohnnetAdapter implements SourceAdapter<WohnnetDiscoveryItem, Wohnn
   async buildDetailRequest(item: DiscoveryItem<WohnnetDiscoveryItem>): Promise<RequestPlan | null> {
     return {
       url: item.detailUrl.startsWith('http') ? item.detailUrl : `${BASE_URL}${item.detailUrl}`,
-      waitForSelector: '.realty-eckdaten',
+      waitForSelector: '#attributes-eckdaten, #description-text, .realty-eckdaten',
       waitForTimeout: 5000,
     };
   }
@@ -91,7 +91,7 @@ export class WohnnetAdapter implements SourceAdapter<WohnnetDiscoveryItem, Wohnn
       | string
       | undefined;
     if (html) {
-      return detectDetailAvailability(html);
+      return detectDetailAvailability(html, ctx.requestPlan.url);
     }
     return { status: 'unknown' };
   }

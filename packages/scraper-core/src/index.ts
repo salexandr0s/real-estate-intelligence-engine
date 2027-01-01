@@ -30,6 +30,7 @@ export { computeContentHash } from './capture/content-hash.js';
 export { headlineText } from './capture/headline-text.js';
 export { headlineNotices, type HeadlineNotice } from './capture/headline-notice.js';
 export { isChallengePage } from './capture/challenge-page.js';
+export { assertCanaryDetail } from './capture/canary.js';
 export { isEmptyDocument } from './capture/empty-document.js';
 
 // ── Health ───────────────────────────────────────────────────────────────────

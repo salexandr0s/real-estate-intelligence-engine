@@ -17,7 +17,36 @@ describe('RemaxAdapter', () => {
   it('has correct source metadata', () => {
     expect(adapter.sourceCode).toBe('remax');
     expect(adapter.sourceName).toBe('RE/MAX Austria');
-    expect(adapter.parserVersion).toBe(3);
+    expect(adapter.parserVersion).toBe(4);
+  });
+
+  it('keeps the requested key but rejects a verification page as listing evidence', async () => {
+    const html = loadFixture('challenge.html');
+    const ctx = {
+      page: null,
+      sourceCode: 'remax',
+      scrapeRunId: 1,
+      requestPlan: { url: 'https://www.remax.at/index.php?id=350755', metadata: { html } },
+    };
+    const capture = await adapter.extractDetailPage(ctx);
+    expect(adapter.deriveSourceListingKey(capture)).toBe('remax:350755');
+    expect(capture).toMatchObject({
+      extractionStatus: 'blocked',
+      availabilityStatus: 'blocked',
+      payload: { titleRaw: null, statusRaw: 'blocked' },
+    });
+    expect(adapter.detectAvailability(ctx).status).toBe('blocked');
+  });
+
+  it('ignores a stale sold offer behind a challenge', () => {
+    const html = loadFixture('detail-sold.html').replace(
+      '<body>',
+      '<body><form id="challenge-form"></form>',
+    );
+    expect(detectDetailAvailability(html).status).toBe('blocked');
+    const capture = parseDetailPage(html, 'https://www.remax.at/index.php?id=350755', 'remax', 4);
+    expect(capture.availabilityStatus).toBe('blocked');
+    expect(capture.extractionStatus).toBe('blocked');
   });
 
   it('canonicalizes path-based URLs correctly', () => {
@@ -339,20 +368,34 @@ describe('Detail page parsing', () => {
     expect(result.payload.federalStateRaw).toBe('Wien');
   });
 
-  it('handles parse failure gracefully', () => {
-    const html = '<html><body>Empty page</body></html>';
-    const result = parseDetailPage(
-      html,
-      'https://www.remax.at/index.php?page=objekt&id=350755',
-      'remax',
-      2,
-    );
-    expect(result.extractionStatus).toBe('parse_failed');
-    expect(result.payload.remaxId).toBe('350755');
-    expect(result.payload.titleRaw).toBeNull();
-    expect(result.payload.operationTypeRaw).toBeNull();
-    expect(result.payload.images).toHaveLength(0);
-    expect(result.payload.features).toHaveLength(0);
+  it.each(['Empty page', '<h1>Wartung</h1>', '<h1>Service nicht verfügbar</h1>'])(
+    'does not infer a listing status from %s',
+    (body) => {
+      const html = `<html><body>${body}</body></html>`;
+      const result = parseDetailPage(
+        html,
+        'https://www.remax.at/index.php?page=objekt&id=350755',
+        'remax',
+        2,
+      );
+      expect(result.extractionStatus).toBe('parse_failed');
+      expect(result.availabilityStatus).toBe('unknown');
+      expect(result.payload.statusRaw).toBe('unknown');
+      expect(result.payload.remaxId).toBe('350755');
+      expect(result.payload.titleRaw).toBeNull();
+      expect(result.payload.operationTypeRaw).toBeNull();
+      expect(result.payload.images).toHaveLength(0);
+      expect(result.payload.features).toHaveLength(0);
+    },
+  );
+
+  it('keeps HTML factsheet listings that load a contact form captcha', () => {
+    const html = `<script src="https://www.google.com/recaptcha/api.js"></script>
+      <h1>Wohnung in Wien</h1><table class="factsheet"><tr><td>Zimmer</td><td>3</td></tr></table>`;
+    const capture = parseDetailPage(html, 'https://www.remax.at/index.php?id=350755', 'remax', 4);
+    expect(capture.extractionStatus).toBe('captured');
+    expect(capture.payload.titleRaw).toBe('Wohnung in Wien');
+    expect(capture.availabilityStatus).toBe('unknown');
   });
 
   it('handles page with only JSON-LD Product (no dataLayer)', () => {
@@ -400,6 +443,18 @@ describe('Availability detection', () => {
     const html = loadFixture('detail-sold.html');
     const status = detectDetailAvailability(html);
     expect(status.status).toBe('sold');
+    const capture = parseDetailPage(html, 'https://www.remax.at/index.php?id=350755', 'remax', 4);
+    expect(capture.availabilityStatus).toBe('sold');
+    expect(capture.extractionStatus).toBe('parse_failed');
+    expect(capture.payload.titleRaw).toBeNull();
+  });
+
+  it('preserves a sold offer on a complete listing for raw replay', () => {
+    const html = loadFixture('detail-datalayer.html').replace('InStock', 'SoldOut');
+    const capture = parseDetailPage(html, 'https://www.remax.at/index.php?id=900001', 'remax', 4);
+    expect(capture.extractionStatus).toBe('captured');
+    expect(capture.payload.statusRaw).toBe('sold');
+    expect(capture.availabilityStatus).toBe('sold');
   });
 
   it('detects sold from a "bereits verkauft" headline when no Product JSON-LD', () => {

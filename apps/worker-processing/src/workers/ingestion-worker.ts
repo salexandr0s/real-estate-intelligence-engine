@@ -27,20 +27,30 @@ type DetailOutcome = rawSightings.DetailOutcomeInput['outcome'];
 /**
  * What the detail page said about its sighting: `gone` when it said the listing is gone,
  * `parsed` when it gave a listing, `inconclusive` when it loaded but gave neither. Null for a
- * page that answered with an error status, which says nothing about the listing. Gone comes
- * first, because a status-only update on a page that didn't parse still returns a listing ID.
+ * blocked or failed fetch. A reliable notice can settle the status even if the rest didn't parse.
  * The operation type is the ingested listing's, so a sale listing that says "vermietet" counts
  * as parsed, as it does in the pipeline.
  */
 export function detailOutcome(
-  capture: Pick<DetailCapture<SourceRawListingBase>, 'responseStatus' | 'availabilityStatus'>,
+  capture: Pick<
+    DetailCapture<SourceRawListingBase>,
+    'responseStatus' | 'availabilityStatus' | 'extractionStatus'
+  >,
   listingId: number,
   operationType: OperationType | null | undefined,
 ): DetailOutcome | null {
   const status = capture.responseStatus;
+  if (capture.extractionStatus === 'blocked' || capture.availabilityStatus === 'blocked') {
+    return null;
+  }
+  // Without an ingested operation type, "vermietet" could describe a sale with a tenant.
+  if (capture.availabilityStatus === 'rented' && operationType == null) return null;
   if (resolveLifecycleStatus(capture.availabilityStatus, status, operationType) != null) {
     return 'gone';
   }
+  // Inconclusive sightings count toward expiry. A broken parser cannot provide that evidence.
+  if (capture.availabilityStatus === 'not_found') return null;
+  if (capture.extractionStatus != null && capture.extractionStatus !== 'captured') return null;
   if (listingId > 0) return 'parsed';
   // Jobs queued before captures recorded a status have none, and they came from pages that loaded.
   if (status == null || (status >= 200 && status < 300)) return 'inconclusive';
@@ -91,20 +101,30 @@ export function createIngestionWorker(): Worker<ProcessingJobData> {
 
       const result = await pipeline.ingestDetailCapture(detailCapture, sourceId, scrapeRunId);
 
-      const status = result.normalization.isNew ? 'NEW' : 'UPDATED';
-      const score = result.scoring?.overallScore ?? null;
-
-      log.info(`${status}: ${detailCapture.payload?.titleRaw ?? 'Unknown'}`, {
-        sourceCode,
-        listingId: result.normalization.listingId,
-        score,
-      });
+      const { listingId, isNew, versionReason } = result.normalization;
+      const extractionStatus = result.raw.extractionStatus ?? detailCapture.extractionStatus;
+      if (listingId > 0) {
+        const status = isNew ? 'NEW' : versionReason ? 'UPDATED' : 'UNCHANGED';
+        log.info(`${status}: ${detailCapture.payload?.titleRaw ?? 'Unknown'}`, {
+          sourceCode,
+          listingId,
+          score: result.scoring?.overallScore ?? null,
+        });
+      } else {
+        log.warn('Raw capture stored without a listing update', {
+          sourceCode,
+          sightingKey,
+          scrapeRunId,
+          extractionStatus,
+          availability: detailCapture.availabilityStatus,
+        });
+      }
 
       // Jobs queued before sightings existed have no sighting to update.
       const outcome = sightingKey
         ? detailOutcome(
-            detailCapture,
-            result.normalization.listingId,
+            { ...detailCapture, extractionStatus },
+            listingId,
             result.normalization.listing?.operationType,
           )
         : null;

@@ -1,18 +1,11 @@
 import type { DetailCapture, SourceAvailability } from '@immoradar/contracts';
 import { headlineNotices, headlineText, isChallengePage } from '@immoradar/scraper-core';
-import type { WohnnetDetailDTO, JsonLdProduct, WohnnetDataLayer } from './dto.js';
+import type { WohnnetDetailDTO, JsonLdProduct, JsonLdListing, WohnnetDataLayer } from './dto.js';
 import { extractIdFromUrl } from './discovery.js';
 
 /**
- * Wohnnet detail pages embed multiple data sources:
- *
- * 1. JSON-LD `Product` schema — name, price, description, seller (Organization)
- * 2. `dataLayer` JS variable — dL-preis, dL-flaeche, dL-zimmer, dL-angebot,
- *    dL-objektart, Region4.Name
- * 3. `var realtyId = NNN` — listing ID
- * 4. HTML sections — energy certificate, floor, year built, contact, features
- *
- * The parser merges all sources, preferring structured data over HTML scraping.
+ * Wohnnet puts the offer on Product and the floor area, address and provider on
+ * RealEstateListing. Older captures have a standalone Product and a dataLayer.
  */
 
 export function parseDetailPage(
@@ -21,46 +14,50 @@ export function parseDetailPage(
   sourceCode: string,
   parserVersion: number,
 ): DetailCapture<WohnnetDetailDTO> {
-  const jsonLd = extractProductJsonLd(html);
-  const dataLayer = extractDataLayer(html);
-
-  // If neither JSON-LD nor dataLayer present, this is a failed parse
-  if (!jsonLd && !dataLayer) {
-    return buildFailedCapture(url, sourceCode, parserVersion);
+  const detail = inspectDetail(html, url);
+  if (detail.status !== 'available') {
+    return buildFailedCapture(url, sourceCode, parserVersion, detail.status);
   }
-
-  // -- ID resolution: var realtyId > data-id attr > URL extraction
-  const wohnnetId =
-    extractRealtyIdVar(html) ?? extractDataIdAttr(html) ?? extractIdFromUrl(url) ?? '';
-
-  // -- Title: JSON-LD > HTML h1
-  const titleRaw = jsonLd?.name ?? extractHtmlTitle(html) ?? null;
+  const { jsonLd, listing, dataLayer, wohnnetId, titleRaw, priceRaw } = detail;
+  if (!titleRaw || !wohnnetId) {
+    return buildFailedCapture(url, sourceCode, parserVersion, 'unknown');
+  }
 
   // -- Description: JSON-LD > HTML paragraph
   const descriptionRaw =
-    (jsonLd?.description ? stripHtml(jsonLd.description) : null) ?? extractHtmlDescription(html);
+    (typeof jsonLd?.description === 'string' ? stripHtml(jsonLd.description) : null) ??
+    extractHtmlDescription(html);
 
-  // -- Price: JSON-LD offers > dataLayer dL-preis
-  const priceRaw = extractOfferPrice(jsonLd?.offers) ?? dataLayer?.['dL-preis'] ?? null;
-
-  // -- Area: dataLayer dL-flaeche (Austrian decimal)
+  // Keep machine-readable areas numeric. A string like "63.125" denotes 63,125 m² in Austria.
+  const size = listing?.floorSize;
+  const graphArea = size?.unitCode === 'MTK' ? scalar(size.value) : null;
   const livingAreaRaw =
-    normalizeDecimal(dataLayer?.['dL-flaeche'] ?? null) ?? extractEckdatenValue(html, 'Wohnfl');
+    (graphArea && /^\d+(?:[.,]\d+)?$/.test(graphArea)
+      ? Number(graphArea.replace(',', '.'))
+      : null) ??
+    normalizeDecimal(dataLayer?.['dL-flaeche'] ?? null) ??
+    extractEckdatenValue(html, 'Wohnfl');
 
-  // -- Rooms: dataLayer dL-zimmer
-  const roomsRaw = dataLayer?.['dL-zimmer'] ?? extractEckdatenValue(html, 'Zimmer') ?? null;
-
-  // -- Property type: dataLayer dL-objektart
+  // The detail summary reads "Wohnung | Kauf | 1210 Wien, Floridsdorf | 2 Zimmer | …".
+  const summary = html.match(/<meta\s+name="description"\s+content="([^"]+)"/i)?.[1];
+  const facts = summary?.match(/^([^|]+?)\s*\|\s*(Kauf|Miete)\s*\|/i);
+  const roomsRaw =
+    dataLayer?.['dL-zimmer'] ??
+    extractEckdatenValue(html, 'Zimmer') ??
+    summary?.match(/\|\s*([\d.,]+)\s+Zimmer\b/i)?.[1] ??
+    null;
   const propertyTypeRaw =
-    dataLayer?.['dL-objektart'] ?? extractEckdatenValue(html, 'Objekttyp') ?? null;
+    dataLayer?.['dL-objektart'] ?? extractEckdatenValue(html, 'Objekttyp') ?? facts?.[1] ?? null;
 
   // -- Operation type: dataLayer dL-angebot > URL heuristic
-  const angebot = dataLayer?.['dL-angebot'];
+  const angebot = dataLayer?.['dL-angebot'] ?? facts?.[2];
   const operationTypeRaw = mapOperationType(angebot ?? null, url);
 
   // -- Location: dataLayer Region4.Name ("1050 Wien, Margareten")
-  const regionName = dataLayer?.['Region4.Name'] ?? null;
-  const { postalCodeRaw, cityRaw, districtRaw } = parseRegionName(regionName);
+  const regionName = scalar(listing?.address?.addressRegion) ?? dataLayer?.['Region4.Name'] ?? null;
+  const region = parseRegionName(regionName);
+  const { cityRaw, districtRaw } = region;
+  const postalCodeRaw = region.postalCodeRaw ?? scalar(listing?.address?.postalCode);
 
   // -- Address from HTML
   const addressRaw = extractHtmlAddress(html);
@@ -83,10 +80,11 @@ export function parseDetailPage(
   const gardenAreaRaw = extractFeatureArea(html, 'Garten');
 
   // -- Images from gallery
-  const images = extractImages(html);
+  const images = extractImages(html, jsonLd);
 
   // -- Broker from JSON-LD brand or HTML contact section
-  const brokerCompany = jsonLd?.brand?.name ?? extractBrokerName(html) ?? null;
+  const brokerCompany =
+    scalar(jsonLd?.brand?.name) ?? scalar(listing?.provider?.name) ?? extractBrokerName(html);
 
   // -- Coordinates from map element
   const { lat, lon } = extractCoordinates(html);
@@ -156,7 +154,8 @@ export function parseDetailPage(
     extractedAt: new Date().toISOString(),
     payload,
     parserVersion,
-    extractionStatus: payload.titleRaw ? 'captured' : 'parse_failed',
+    extractionStatus: 'captured',
+    availabilityStatus: 'available',
   };
 }
 
@@ -164,16 +163,18 @@ function buildFailedCapture(
   url: string,
   sourceCode: string,
   parserVersion: number,
+  availabilityStatus: SourceAvailability['status'],
 ): DetailCapture<WohnnetDetailDTO> {
+  const id = extractIdFromUrl(url.split(/[?#]/)[0] ?? url);
   return {
     sourceCode,
-    sourceListingKeyCandidate: extractIdFromUrl(url) ?? '',
-    externalId: extractIdFromUrl(url),
+    sourceListingKeyCandidate: id ?? '',
+    externalId: id,
     canonicalUrl: url.split('?')[0] ?? url,
     detailUrl: url,
     extractedAt: new Date().toISOString(),
     payload: {
-      wohnnetId: extractIdFromUrl(url) ?? '',
+      wohnnetId: id ?? '',
       titleRaw: null,
       descriptionRaw: null,
       priceRaw: null,
@@ -196,21 +197,82 @@ function buildFailedCapture(
       contactPhone: null,
     },
     parserVersion,
-    extractionStatus: 'parse_failed',
+    extractionStatus: availabilityStatus === 'blocked' ? 'blocked' : 'parse_failed',
+    availabilityStatus,
   };
 }
 
-/**
- * A page that carries the listing as Product JSON-LD or in the dataLayer is live, whatever its
- * text says: descriptions say "bereits vermietet" for a flat sold with a tenant in it. Without
- * either, status words count only as notices in the title and h1.
- */
-export function detectDetailAvailability(html: string): SourceAvailability {
-  if (extractProductJsonLd(html)?.name) return { status: 'available' };
-  if (extractDataLayer(html)?.['dL-preis']) return { status: 'available' };
+export function detectDetailAvailability(html: string, url?: string): SourceAvailability {
+  return { status: inspectDetail(html, url).status };
+}
+
+interface AvailableDetail {
+  status: 'available';
+  wohnnetId: string | null;
+  titleRaw: string | null;
+  priceRaw: string | null;
+  jsonLd: JsonLdProduct | null;
+  listing: JsonLdListing | null;
+  dataLayer: WohnnetDataLayer | null;
+}
+
+function inspectDetail(
+  html: string,
+  url?: string,
+): AvailableDetail | Exclude<SourceAvailability, { status: 'available' }> {
+  if (isChallengePage(html)) return { status: 'blocked' };
+
+  const requestedId = listingId(url);
+  const canonical = html.match(/<link\s+rel="canonical"\s+href="([^"]+)"/i)?.[1];
+  const pageId = extractRealtyIdVar(html) ?? extractDataIdAttr(html) ?? listingId(canonical);
+  if (
+    requestedId &&
+    ((pageId && pageId !== requestedId) || (canonical && listingId(canonical) !== requestedId))
+  ) {
+    return { status: 'unknown' };
+  }
+
+  const { jsonLd, listing, conflictingId } = extractJsonLd(html, requestedId ?? pageId);
+  // A redirect can show a different listing's status even when it omits the canonical link.
+  if (conflictingId && !(jsonLd && listing)) return { status: 'unknown' };
+  const dataLayer = extractDataLayer(html);
+  const offers = Array.isArray(jsonLd?.offers) ? jsonLd.offers : [jsonLd?.offers];
+  const states = new Set(offers.map((offer) => scalar(offer?.availability)).filter(Boolean));
+  if (states.size > 1) return { status: 'unknown' };
+  const [state] = states;
+  if (state && !/^https?:\/\/schema\.org\/InStock$/i.test(state)) {
+    if (!pageId && !listingId(jsonLd?.url)) return { status: 'unknown' };
+    if (/^https?:\/\/schema\.org\/SoldOut$/i.test(state)) return { status: 'sold' };
+    if (/^https?:\/\/schema\.org\/Discontinued$/i.test(state)) return { status: 'removed' };
+    return { status: 'unknown' };
+  }
+
+  // A tenanted flat may say "bereits vermietet" and still be for sale.
+  const name = typeof jsonLd?.name === 'string' ? jsonLd.name.trim() : null;
+  const priceRaw =
+    offers.map((offer) => scalar(offer?.price)).find(Boolean) ?? dataLayer?.['dL-preis'] ?? null;
+  if ((name && (listing || state || priceRaw)) || dataLayer?.['dL-preis']) {
+    const titleRaw = name || extractHtmlTitle(html);
+    if (url && !titleRaw) return { status: 'unknown' };
+    return {
+      status: 'available',
+      wohnnetId: pageId ?? requestedId ?? listingId(jsonLd?.url),
+      titleRaw,
+      priceRaw,
+      jsonLd,
+      listing,
+      dataLayer,
+    };
+  }
 
   const headline = headlineText(html);
-  if (/nicht\s+mehr\s+verf[uü]gbar/i.test(headline)) return { status: 'removed' };
+  if (
+    /\b(?:objekt|immobilie|inserat|angebot|wohnung|anzeige)\s+(?:ist\s+)?nicht\s+mehr\s+verf(?:ü|ue?)gbar\b/i.test(
+      headline,
+    )
+  ) {
+    return { status: 'removed' };
+  }
   if (/Objekt\s+nicht\s+gefunden/i.test(headline)) return { status: 'not_found' };
   const notices = headlineNotices(headline);
   if (notices.has('sold')) return { status: 'sold' };
@@ -218,45 +280,70 @@ export function detectDetailAvailability(html: string): SourceAvailability {
   if (notices.has('reserved')) return { status: 'reserved' };
   if (/Inserat\s+wurde\s+deaktiviert/i.test(headline)) return { status: 'removed' };
 
-  if (isChallengePage(html)) return { status: 'blocked' };
-
   return { status: 'unknown' };
 }
 
-/** The first price among the offers. Live pages list offers in an array, priced as numbers. */
-function extractOfferPrice(offers: JsonLdProduct['offers']): string | null {
-  const list: unknown[] = Array.isArray(offers) ? offers : [offers];
-  for (const offer of list) {
-    if (!offer || typeof offer !== 'object') continue;
-    const price: unknown = (offer as Record<string, unknown>)['price'];
-    if (typeof price === 'number' && Number.isFinite(price)) return String(price);
-    if (typeof price === 'string' && price.trim() !== '') return price.trim();
-  }
-  return null;
+function scalar(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-// -- Primary: JSON-LD Product -------------------------------------------------
+function listingId(url: unknown): string | null {
+  if (
+    typeof url !== 'string' ||
+    !/^(?:https?:\/\/(?:www\.)?wohnnet\.at)?\/immobilien\//i.test(url)
+  ) {
+    return null;
+  }
+  return extractIdFromUrl(url.split(/[?#]/)[0] ?? url);
+}
 
-function extractProductJsonLd(html: string): JsonLdProduct | null {
-  const pattern = /<script\s+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi;
-  let match: RegExpExecArray | null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-  while ((match = pattern.exec(html)) !== null) {
-    const raw = match[1];
-    if (!raw) continue;
+/** Only join a Product and RealEstateListing for the requested ID. Ignore nested recommendations. */
+function extractJsonLd(html: string, expectedId: string | null) {
+  let jsonLd: JsonLdProduct | null = null;
+  let listing: JsonLdListing | null = null;
+  let conflictingId = false;
+  const pattern = /<script\b[^>]*\btype=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  for (const match of html.matchAll(pattern)) {
+    if (!match[1]) continue;
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const obj = parsed as Record<string, unknown>;
-        if (obj['@type'] === 'Product') {
-          return obj as unknown as JsonLdProduct;
-        }
-      }
+      parsed = JSON.parse(match[1]);
     } catch {
-      // skip malformed blocks
+      continue;
+    }
+    if (!isRecord(parsed)) continue;
+    const graph = parsed['@graph'];
+    const nodes: unknown[] = Array.isArray(graph) ? graph : [parsed];
+    for (const node of nodes) {
+      if (!isRecord(node)) continue;
+      const type = node['@type'];
+      if (type !== 'Product' && type !== 'RealEstateListing') continue;
+      const url = node['url'] ?? node['@id'];
+      const id = listingId(url);
+      // Older standalone Products can omit the URL. Graph nodes must identify the listing.
+      if ((graph || url) && (!id || (expectedId && expectedId !== id))) {
+        conflictingId = true;
+        continue;
+      }
+      if (type === 'Product') {
+        const product: JsonLdProduct = node;
+        const offers = Array.isArray(product.offers) ? product.offers : [product.offers];
+        if (offers.some((o) => o?.url && listingId(o.url) !== (expectedId ?? id))) {
+          conflictingId = true;
+          continue;
+        }
+        jsonLd ??= product;
+      } else {
+        listing ??= node;
+      }
     }
   }
-  return null;
+  return { jsonLd, listing, conflictingId };
 }
 
 // -- Secondary: dataLayer JS variable -----------------------------------------
@@ -268,8 +355,15 @@ function extractDataLayer(html: string): WohnnetDataLayer | null {
   try {
     // The dataLayer object uses double-quoted keys and values (valid JSON)
     const parsed: unknown = JSON.parse(match[1]);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as WohnnetDataLayer;
+    if (isRecord(parsed)) {
+      return {
+        'dL-angebot': scalar(parsed['dL-angebot']) ?? undefined,
+        'dL-flaeche': scalar(parsed['dL-flaeche']) ?? undefined,
+        'dL-preis': scalar(parsed['dL-preis']) ?? undefined,
+        'dL-zimmer': scalar(parsed['dL-zimmer']) ?? undefined,
+        'dL-objektart': scalar(parsed['dL-objektart']) ?? undefined,
+        'Region4.Name': scalar(parsed['Region4.Name']) ?? undefined,
+      };
     }
   } catch {
     // skip malformed dataLayer
@@ -350,7 +444,7 @@ function extractFeatureArea(html: string, featureName: string): string | null {
 /**
  * Extract image URLs from gallery img tags.
  */
-function extractImages(html: string): string[] {
+function extractImages(html: string, jsonLd: JsonLdProduct | null): string[] {
   const images: string[] = [];
   // Look for images within gallery section
   const galleryMatch = html.match(/realty-gallery[\s\S]*?<\/div>/i);
@@ -363,7 +457,6 @@ function extractImages(html: string): string[] {
   }
   // Fallback: JSON-LD image
   if (images.length === 0) {
-    const jsonLd = extractProductJsonLd(html);
     if (jsonLd?.image) {
       if (typeof jsonLd.image === 'string') {
         images.push(jsonLd.image);

@@ -283,6 +283,54 @@ function createStatefulPipeline(existing: CanonicalListingInput | null = null) {
 }
 
 describe('FullIngestionPipeline listing versions', () => {
+  it.each([
+    ['parse_failed', 'unknown', 200],
+    ['parse_failed', 'rented', 200],
+    ['captured', 'blocked', 200],
+    ['captured', 'not_found', 200],
+    ['blocked', 'removed', 200],
+    ['captured', 'sold', 401],
+  ] as const)(
+    'keeps %s / %s at HTTP %d raw even when the fields look valid',
+    async (extractionStatus, availabilityStatus, responseStatus) => {
+      const { pipeline, versions, scoredVersionIds, scoreAndAlert } = createStatefulPipeline();
+      await pipeline.ingestDetailCapture(baseCapture, 1, 99);
+
+      const failed = await pipeline.ingestDetailCapture(
+        { ...priceCut, extractionStatus, availabilityStatus, responseStatus },
+        1,
+        100,
+      );
+
+      expect(failed.raw.isNewSnapshot).toBe(true);
+      expect(failed.normalization.listingId).toBe(0);
+      expect(versions).toHaveLength(1);
+      expect(scoredVersionIds).toEqual([1]);
+      expect(scoreAndAlert.findMatchingFilters).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['sold', 200],
+    ['not_found', 410],
+  ] as const)(
+    'applies %s evidence without taking a price from a failed parse',
+    async (availabilityStatus, responseStatus) => {
+      const { pipeline } = createStatefulPipeline();
+      const first = await pipeline.ingestDetailCapture(baseCapture, 1, 99);
+      const result = await pipeline.ingestDetailCapture(
+        { ...priceCut, extractionStatus: 'parse_failed', availabilityStatus, responseStatus },
+        1,
+        100,
+      );
+
+      expect(result.normalization.versionReason).toBe('status_change');
+      expect(result.normalization.listing?.listPriceEurCents).toBe(
+        first.normalization.listing?.listPriceEurCents,
+      );
+    },
+  );
+
   it('appends a third version when a price cut is reverted', async () => {
     const { pipeline, versions, scoredVersionIds } = createStatefulPipeline();
 

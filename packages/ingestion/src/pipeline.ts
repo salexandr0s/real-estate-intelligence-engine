@@ -99,13 +99,14 @@ export class FullIngestionPipeline {
         scrapeRunId,
         canonicalUrl: capture.canonicalUrl,
         detailUrl: capture.detailUrl,
+        extractionStatus: rawResult.extractionStatus,
         availabilityStatus: capture.availabilityStatus,
         responseStatus: capture.responseStatus ?? null,
       },
       scrapeRunId,
     );
 
-    log.info('Stage 2 complete: normalized', {
+    log.info(normResult.listingId ? 'Stage 2 complete: normalized' : 'Raw snapshot only', {
       listingId: normResult.listingId,
       isNew: normResult.isNew,
       versionReason: normResult.versionReason,
@@ -138,7 +139,11 @@ export class FullIngestionPipeline {
     }
 
     // Stage 4: Persist attachment documents once the listing exists
-    if (normResult.listingId > 0 && (capture.attachmentUrls?.length ?? 0) > 0) {
+    if (
+      rawResult.extractionStatus === 'captured' &&
+      normResult.listingId > 0 &&
+      (capture.attachmentUrls?.length ?? 0) > 0
+    ) {
       try {
         await this.persistAttachments(normResult.listingId, capture.attachmentUrls ?? []);
         log.info('Stage 4 complete: attachments persisted', {

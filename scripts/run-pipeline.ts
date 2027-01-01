@@ -33,7 +33,6 @@ import {
   SourceCircuitBreaker,
   ScrapeRunContext,
   pageNavigationDelay,
-  classifyScraperError,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
   ArtifactWriter,
@@ -43,12 +42,9 @@ import {
 } from '@immoradar/scraper-core';
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { createPipeline } from '../apps/worker-processing/src/pipeline-factory.js';
-import type {
-  CrawlProfile,
-  DetailCapture,
-  RequestPlan,
-  SourceRawListingBase,
-} from '@immoradar/contracts';
+import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import { CliScrapeOutcome, ingestCliDetail } from './scrape-outcome.js';
+import type { CrawlProfile, RequestPlan } from '@immoradar/contracts';
 import { sources, scrapeRuns, listings, query, listingPois, closePool } from '@immoradar/db';
 import { geocodeListing } from '@immoradar/geocoding';
 
@@ -215,6 +211,7 @@ async function runScrape(
 
       let currentPlan: RequestPlan | null = discoveryPlans[0] ?? null;
       let pagesProcessed = 0;
+      const outcome = new CliScrapeOutcome(runCtx);
 
       while (currentPlan && pagesProcessed < maxPages) {
         if (circuitBreaker.isOpen(sourceCode)) break;
@@ -233,16 +230,18 @@ async function runScrape(
           }
           pagesProcessed++;
 
+          const html = await page.content();
           const discoveryResult = await adapter.extractDiscoveryPage({
             page,
             requestPlan: {
               ...currentPlan,
-              metadata: { ...currentPlan.metadata, html: await page.content() },
+              metadata: { ...currentPlan.metadata, html },
             },
             profile,
             scrapeRunId: run.id,
           });
 
+          throwIfBlockedSearchPage(discoveryResult.items.length, html);
           for (const item of discoveryResult.items) {
             const payload = item.summaryPayload as Record<string, unknown>;
             allItems.push({
@@ -259,10 +258,9 @@ async function runScrape(
           currentPlan = discoveryResult.nextPagePlan;
           if (discoveryResult.items.length === 0) currentPlan = null;
         } catch (err) {
-          const errorClass = classifyScraperError(err);
+          const errorClass = outcome.recordFailure(err);
           circuitBreaker.recordFailure(sourceCode, errorClass);
           log.error(`[scrape:${sourceCode}] Discovery failed`, { errorClass });
-          runCtx.incrementMetric('http4xx');
           currentPlan = null;
         }
       }
@@ -274,9 +272,9 @@ async function runScrape(
 
       // Detail scraping + ingestion
       let ingested = 0;
-      let failed = 0;
 
       for (const item of allItems) {
+        if (outcome.blocked) break;
         if (circuitBreaker.isOpen(sourceCode)) break;
 
         try {
@@ -309,27 +307,28 @@ async function runScrape(
             // Non-critical
           }
 
-          const detailCapture = await adapter.extractDetailPage({
+          const detailContext = {
             page,
             requestPlan: { url: detailUrl, metadata: { html } },
             sourceCode,
             scrapeRunId: run.id,
-          });
+          };
+          const detailCapture = await adapter.extractDetailPage(detailContext);
+          if (detailNavigation.status === 404 || detailNavigation.status === 410) {
+            detailCapture.availabilityStatus ??= adapter.detectAvailability(detailContext).status;
+          }
 
           detailCapture.sourceListingKeyCandidate = adapter.deriveSourceListingKey(detailCapture);
           detailCapture.discoveryUrl = item.discoveryUrl;
-          detailCapture.responseStatus = detailNavigation.status;
           detailCapture.htmlStorageKey = htmlKey ?? null;
 
-          if (dryRun) {
-            ingested++;
-            continue;
-          }
-
-          await pipeline.ingestDetailCapture(
-            detailCapture as DetailCapture<SourceRawListingBase>,
+          await ingestCliDetail(
+            dryRun ? null : pipeline,
+            detailCapture,
+            detailNavigation.status,
             source.id,
             run.id,
+            item.externalId,
           );
           circuitBreaker.recordSuccess(sourceCode);
           ingested++;
@@ -338,24 +337,25 @@ async function runScrape(
             log.info(`[scrape:${sourceCode}] Progress: ${ingested}/${allItems.length}`);
           }
         } catch (err) {
-          const errorClass = classifyScraperError(err);
+          const errorClass = outcome.recordFailure(err);
           circuitBreaker.recordFailure(sourceCode, errorClass);
-          failed++;
         }
       }
 
       totals.ingested += ingested;
-      totals.failed += failed;
 
       const metrics = runCtx.getMetrics();
-      const finalStatus =
-        ingested === 0 && failed > 0 ? 'failed' : failed > 0 ? 'partial' : 'succeeded';
-      await scrapeRuns.finish(run.id, finalStatus, metrics);
-      if (!dryRun) {
+      const finalStatus = outcome.finish(ingested);
+      const failed = outcome.failed;
+      totals.failed += failed;
+      const finished = await scrapeRuns.finish(run.id, finalStatus, metrics, outcome.cause);
+      if (!dryRun && finished) {
         await sources.applyRunOutcome(source.id, finalStatus, new Date());
       }
 
-      log.info(`[scrape:${sourceCode}] Done: ${ingested} ingested, ${failed} failed`);
+      log.info(
+        `[scrape:${sourceCode}] Done: ${ingested} ${dryRun ? 'parsed' : 'ingested'}, ${failed} failed`,
+      );
 
       await context.close().catch(() => {});
     }
@@ -572,7 +572,8 @@ async function main(): Promise<void> {
       step++;
       log.info(`═══ Stage ${step}/${total}: Scrape ═══`);
       const r = await runScrape(sourceCodes, args.maxPages, args.dryRun);
-      summary['Scrape'] = `${r.ingested} ingested, ${r.failed} failed (${r.discovered} discovered)`;
+      summary['Scrape'] =
+        `${r.ingested} ${args.dryRun ? 'parsed' : 'ingested'}, ${r.failed} failed (${r.discovered} discovered)`;
     }
 
     // Geocode
@@ -635,7 +636,7 @@ async function main(): Promise<void> {
     console.log(`║ ${stage.padEnd(14)} ${result}`);
   }
   console.log(`║ Duration       ${elapsed}s`);
-  if (args.dryRun) console.log('║ DRY RUN — nothing persisted');
+  if (args.dryRun) console.log('║ DRY RUN');
   console.log('╚════════════════════════════════════╝\n');
 }
 

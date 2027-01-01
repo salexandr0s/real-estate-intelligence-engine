@@ -25,6 +25,8 @@ import {
   PerDomainRateLimiter,
   pageNavigationDelay,
   classifyScraperError,
+  assertCanaryDetail,
+  isChallengePage,
   dismissCookieConsent,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
@@ -147,6 +149,7 @@ export function createCanaryWorker(): Worker<CanaryJobData> {
         discoveryOk = listingsFound > 0;
 
         if (!discoveryOk) {
+          if (isChallengePage(html)) throw new Error('Blocked by a challenge page');
           throw new Error(`Canary discovery found 0 listings for ${sourceCode}`);
         }
 
@@ -158,26 +161,29 @@ export function createCanaryWorker(): Worker<CanaryJobData> {
         await rateLimiter.waitForSlot(sourceCode);
         await pageNavigationDelay();
 
-        const detailRequest = await adapter.buildDetailRequest({
-          detailUrl: firstItem.detailUrl,
-          sourceCode,
-          summaryPayload: {},
-          discoveredAt: new Date().toISOString(),
-        });
+        const detailRequest = await adapter.buildDetailRequest(firstItem);
         const detailPlan: RequestPlan = detailRequest ?? { url: firstItem.detailUrl };
         const detailUrl = detailPlan.url;
 
-        await navigateForCapture(page, detailPlan, { sourceCode, navigationTimeoutMs: 30_000 });
+        const nav = await navigateForCapture(page, detailPlan, {
+          sourceCode,
+          navigationTimeoutMs: 30_000,
+        });
         await dismissCookieConsent(page, sourceCode);
         const detailHtml = await page.content();
 
-        const capture = await adapter.extractDetailPage({
+        const detailContext = {
           page,
-          requestPlan: { url: detailUrl, metadata: { html: detailHtml } },
+          requestPlan: { ...detailPlan, metadata: { ...detailPlan.metadata, html: detailHtml } },
           sourceCode,
           scrapeRunId: 0,
-        });
+        };
+        const capture = await adapter.extractDetailPage(detailContext);
+        capture.responseStatus = nav.status;
+        capture.availabilityStatus ??= adapter.detectAvailability(detailContext).status;
         capture.sourceListingKeyCandidate = adapter.deriveSourceListingKey(capture);
+        const expectedKey = firstItem.externalId ? `${sourceCode}:${firstItem.externalId}` : null;
+        assertCanaryDetail(capture, expectedKey, capture.sourceListingKeyCandidate);
 
         detailOk = true;
         log.info('Canary detail OK', { sourceCode });
