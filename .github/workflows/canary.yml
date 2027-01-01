@@ -54,6 +54,8 @@ jobs:
         timeout-minutes: 5
         env:
           NODE_ENV: production
+          # FindMyHome has repeatedly hit the 30s navigation limit on hosted runners.
+          PLAYWRIGHT_NAVIGATION_TIMEOUT_MS: ${{ matrix.source == 'findmyhome' && '60000' || '30000' }}
           CANARY_REPORT_PATH: canary-${{ matrix.source }}.log
 
       - name: Upload canary report on failure

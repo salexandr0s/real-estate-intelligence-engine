@@ -21,7 +21,7 @@
 
 import { writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Response } from 'playwright';
 
 import { loadCanaryConfig } from '@immoradar/config';
 import {
@@ -157,6 +157,35 @@ async function crawl(
   page.setDefaultTimeout(30_000);
   page.setDefaultNavigationTimeout(navigationTimeoutMs);
 
+  // Distinguish an unreachable host from a document that arrived but never became ready.
+  // Only watch this navigation. Subresource and iframe responses say nothing about the listing.
+  async function navigate(plan: RequestPlan, phase: 'list' | 'detail', index: number) {
+    const started = Date.now();
+    let responseMs: number | null = null;
+    let status: number | null = null;
+    function onResponse(response: Response) {
+      if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame())
+        return;
+      responseMs = Date.now() - started;
+      status = response.status();
+    }
+
+    page.on('response', onResponse);
+    try {
+      return await navigateForCapture(page, plan, { sourceCode, navigationTimeoutMs });
+    } finally {
+      page.off('response', onResponse);
+      report({
+        stage: 'navigation',
+        phase,
+        index,
+        status,
+        responseMs,
+        elapsedMs: Date.now() - started,
+      });
+    }
+  }
+
   const profile: CrawlProfile = {
     name: `${sourceCode}-canary`,
     sourceCode,
@@ -177,7 +206,7 @@ async function crawl(
     await rateLimiter.waitForSlot(sourceCode);
     await pageNavigationDelay();
     try {
-      const nav = await navigateForCapture(page, plan, { sourceCode });
+      const nav = await navigate(plan, 'list', n);
       const html = await page.content();
       report({ stage: 'list', index: n, ...pageShape(nav, plan, html) });
       const result = await adapter.extractDiscoveryPage({
@@ -217,7 +246,7 @@ async function crawl(
     await pageNavigationDelay();
     try {
       const plan = (await adapter.buildDetailRequest(item)) ?? { url: item.detailUrl };
-      const nav = await navigateForCapture(page, plan, { sourceCode });
+      const nav = await navigate(plan, 'detail', n);
       const html = await page.content();
       report({ stage: 'detail', index: n, ...pageShape(nav, plan, html) });
       // The same context the detail worker gives the parser
