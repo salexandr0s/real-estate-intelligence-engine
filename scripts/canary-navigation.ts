@@ -1,11 +1,29 @@
 import type { RequestPlan } from '@immoradar/contracts';
-import { pickRandomUserAgent, pickRandomViewport } from '@immoradar/scraper-core';
+import {
+  HttpStatusError,
+  pickRandomUserAgent,
+  pickRandomViewport,
+  type CaptureNavigation,
+} from '@immoradar/scraper-core';
 import type { BrowserContextOptions } from 'playwright';
 
 /** Leave Chromium's platform, version and viewport intact for the Der Standard check. */
 export function canaryBrowserProfile(sourceCode: string): BrowserContextOptions {
   if (sourceCode === 'derstandard') return {};
   return { viewport: pickRandomViewport(), userAgent: pickRandomUserAgent() };
+}
+
+/** A missing detail can be meaningful, but an error page is never a search result. */
+export function assertSearchResponse({ status, finalUrl }: CaptureNavigation): void {
+  if (status === null) throw new Error('Network error loading the search document');
+  if (status !== 200) throw new HttpStatusError(status, finalUrl);
+}
+
+export function reportedListingCount(counts: {
+  listPages: number;
+  listingsFound: number;
+}): number | null {
+  return counts.listPages > 0 ? counts.listingsFound : null;
 }
 
 interface NavigationFailure {

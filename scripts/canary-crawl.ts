@@ -39,7 +39,12 @@ import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@i
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
-import { canaryBrowserProfile, canRetrySearch } from './canary-navigation.js';
+import {
+  assertSearchResponse,
+  canaryBrowserProfile,
+  canRetrySearch,
+  reportedListingCount,
+} from './canary-navigation.js';
 
 const SUCCESS_THRESHOLD = 0.8;
 const MAX_DETAIL_SAMPLES = 3;
@@ -233,6 +238,7 @@ async function crawl(
     await pageNavigationDelay();
     try {
       const nav = await navigate(plan, 'list', n);
+      assertSearchResponse(nav);
       const html = await page.content();
       report({ stage: 'list', index: n, ...pageShape(nav, plan, html) });
       const result = await adapter.extractDiscoveryPage({
@@ -382,7 +388,7 @@ async function main(): Promise<void> {
     counts.detailAttempted > 0 ? counts.detailCaptured / counts.detailAttempted : 0;
   const passed = successRate >= SUCCESS_THRESHOLD;
   // An unanswered or refused first search tells us nothing about listing inventory.
-  const listingsFound = counts.listPages > 0 ? counts.listingsFound : null;
+  const listingsFound = reportedListingCount(counts);
   report({ stage: 'summary', ...counts, listingsFound, passed });
 
   console.log('\n=== Canary Crawl Report ===');
