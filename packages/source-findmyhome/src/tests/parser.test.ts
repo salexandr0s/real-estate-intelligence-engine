@@ -151,20 +151,16 @@ describe('Discovery page parsing', () => {
     expect(second.detailUrl).not.toContain('?tl=1');
   });
 
-  it('waits for the parsed search document on the first and subsequent pages', async () => {
+  it('paginates the Vienna search by offset without changing the route', async () => {
     const adapter = new FindMyHomeAdapter();
     const [plan] = await adapter.buildDiscoveryRequests({ name: 'test', sourceCode: 'findmyhome' });
     const url = 'https://www.findmyhome.at/immo/wohnung-kaufen/wien';
-    expect(plan).toMatchObject({ url, waitForInteractive: true, waitForSelector: 'h3.obj_list' });
+    expect(plan).toMatchObject({ url, waitForSelector: 'h3.obj_list' });
     const result = parseDiscoveryPage(loadFixture('discovery-page.html'), 'findmyhome', plan!);
     expect(result.nextPagePlan).toMatchObject({
       url: url + '?entry=20',
-      waitForInteractive: true,
       metadata: { page: 2 },
     });
-    expect(await adapter.buildDetailRequest(result.items[0]!)).not.toHaveProperty(
-      'waitForInteractive',
-    );
   });
 
   it('returns nextPagePlan when more pages exist', () => {

@@ -41,6 +41,7 @@ import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@i
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
+import { canRetrySearch } from './canary-navigation.js';
 
 const SUCCESS_THRESHOLD = 0.8;
 const MAX_DETAIL_SAMPLES = 3;
@@ -153,13 +154,22 @@ async function crawl(
     detailCaptured: 0,
   };
   const rateLimiter = new PerDomainRateLimiter(12);
-  const page = await context.newPage();
-  page.setDefaultTimeout(30_000);
-  page.setDefaultNavigationTimeout(navigationTimeoutMs);
+  async function openPage() {
+    const newPage = await context.newPage();
+    newPage.setDefaultTimeout(30_000);
+    newPage.setDefaultNavigationTimeout(navigationTimeoutMs);
+    return newPage;
+  }
+  let page = await openPage();
 
   // Distinguish an unreachable host from a document that arrived but never became ready.
   // Only watch this navigation. Subresource and iframe responses say nothing about the listing.
-  async function navigate(plan: RequestPlan, phase: 'list' | 'detail', index: number) {
+  async function navigate(
+    plan: RequestPlan,
+    phase: 'list' | 'detail',
+    index: number,
+    attempt = 1,
+  ): Promise<CaptureNavigation> {
     const started = Date.now();
     let responseMs: number | null = null;
     let status: number | null = null;
@@ -173,17 +183,35 @@ async function crawl(
     page.on('response', onResponse);
     try {
       return await navigateForCapture(page, plan, { sourceCode, navigationTimeoutMs });
+    } catch (error) {
+      if (
+        process.env.CANARY_RETRY_NO_RESPONSE !== 'true' ||
+        !canRetrySearch({ plan, phase, index, attempt, status, error })
+      )
+        throw error;
+
+      // Cancel the outstanding GET before trying again in the same context. A response
+      // arriving while the page closes also rules out a retry, even if it is a redirect.
+      await page.close();
+      if (status !== null) throw error;
     } finally {
       page.off('response', onResponse);
       report({
         stage: 'navigation',
         phase,
         index,
+        attempt,
         status,
         responseMs,
         elapsedMs: Date.now() - started,
       });
     }
+
+    console.warn('Search timed out before any response. Retrying once in the same session.');
+    await rateLimiter.waitForSlot(sourceCode);
+    await pageNavigationDelay();
+    page = await openPage();
+    return navigate(plan, phase, index, attempt + 1);
   }
 
   const profile: CrawlProfile = {

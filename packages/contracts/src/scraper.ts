@@ -11,8 +11,6 @@ export interface RequestPlan {
   url: string;
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
-  /** For server-rendered HTML, wait for the full DOM without waiting for deferred scripts. */
-  waitForInteractive?: boolean;
   waitForSelector?: string;
   waitForTimeout?: number;
   metadata?: Record<string, unknown>;
