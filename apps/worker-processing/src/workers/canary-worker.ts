@@ -81,16 +81,19 @@ export function createCanaryWorker(): Worker<CanaryJobData> {
     async (job: Job<CanaryJobData>) => {
       const startTime = Date.now();
 
-      // Pick source: explicit or round-robin from active sources
+      // A source can be paused while an explicitly targeted job waits in the queue.
+      const activeSources = await sources.findActive();
       let sourceCode = job.data.sourceCode;
-      if (!sourceCode) {
-        const activeSources = await sources.findActive();
+      if (sourceCode === undefined) {
         if (activeSources.length === 0) {
           log.warn('No active sources for canary check');
           return;
         }
         const idx = Math.floor(Date.now() / 1000) % activeSources.length;
         sourceCode = activeSources[idx]!.code;
+      } else if (!activeSources.some((source) => source.code === sourceCode)) {
+        log.warn('Skipping canary for an inactive or missing source', { sourceCode });
+        return;
       }
 
       log.info('Canary check started', { sourceCode });

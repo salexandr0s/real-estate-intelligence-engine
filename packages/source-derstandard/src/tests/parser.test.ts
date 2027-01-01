@@ -51,9 +51,10 @@ describe('DerStandardAdapter', () => {
     });
     // Adapters now only build page 1; dynamic pagination follows nextPagePlan
     expect(plans).toHaveLength(1);
-    expect(plans[0]!.url).toBe(
-      'https://immobilien.derstandard.at/suche/wien/kaufen-wohnung?page=1',
-    );
+    expect(plans[0]).toMatchObject({
+      url: 'https://immobilien.derstandard.at/suche/wien/kaufen-wohnung',
+      metadata: { page: 1 },
+    });
   });
 
   it('uses correct waitForSelector for discovery', async () => {
@@ -327,7 +328,7 @@ describe('Discovery page parsing', () => {
 
 describe('Discovery page parsing (card layout)', () => {
   const plan = {
-    url: 'https://immobilien.derstandard.at/suche/wien/kaufen-wohnung?page=1',
+    url: 'https://immobilien.derstandard.at/suche/wien/kaufen-wohnung',
     metadata: { page: 1 },
   };
 

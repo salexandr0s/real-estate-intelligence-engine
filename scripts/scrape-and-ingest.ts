@@ -32,6 +32,7 @@ import {
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { createPipeline } from '../apps/worker-processing/src/pipeline-factory.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import { checkSourceRunnable } from '../apps/worker-scraper/src/source-guard.js';
 import { CliScrapeOutcome, ingestCliDetail } from './scrape-outcome.js';
 import type { CrawlProfile, RequestPlan } from '@immoradar/contracts';
 import { sources, scrapeRuns, closePool } from '@immoradar/db';
@@ -72,11 +73,13 @@ async function main(): Promise<void> {
   log.info('Starting scrape-and-ingest', { sourceCode, maxPages, dryRun });
 
   // 1. Look up source
-  const source = await sources.findByCode(sourceCode);
-  if (!source) {
-    log.error(`Source "${sourceCode}" not found in sources table. Run db:seed first.`);
+  const gate = await checkSourceRunnable(sourceCode);
+  if (!gate.runnable) {
+    log.error('Cannot scrape source', { sourceCode, reason: gate.reason });
+    await closePool();
     process.exit(1);
   }
+  const { source } = gate;
 
   // 2. Get adapter from registry
   const adapter = getAdapter(sourceCode);

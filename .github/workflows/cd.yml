@@ -57,6 +57,14 @@ jobs:
               .
           done
 
+      - name: Check packaged entry points offline
+        run: |
+          for image in api worker-scraper worker-processing; do
+            ref="$IMAGE_PREFIX/$image:$IMAGE_SHA"
+            docker run --rm --network none "$ref" node --check "apps/$image/dist/main.js"
+            docker run --rm --network none "$ref" node -e "require('@immoradar/db')"
+          done
+
       - name: Prepare scan artifact directory
         run: mkdir -p .trivy
 
@@ -182,9 +190,10 @@ jobs:
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
           name: trivy-scan-results
-          path: .trivy/
+          path: .trivy/*.sarif
+          include-hidden-files: true
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: warn
 
       - name: Fail if any image scan reported HIGH/CRITICAL vulnerabilities
         if: always()
@@ -209,6 +218,23 @@ jobs:
               --cache-to "type=registry,ref=$IMAGE_PREFIX/$image-buildcache:main,mode=max" \
               --sbom=true \
               --provenance=true \
+              --metadata-file "$RUNNER_TEMP/$image.json" \
               --push \
               .
+          done
+
+      - name: Verify published image digests
+        shell: bash
+        run: |
+          for image in api worker-scraper worker-processing; do
+            expected=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/$image.json")
+            for tag in "$IMAGE_SHA" latest; do
+              ref="$IMAGE_PREFIX/$image:$tag"
+              actual=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$ref" | jq -er .digest)
+              echo "$ref resolved to $actual"
+              if [[ "$actual" != "$expected" ]]; then
+                echo "::error::Expected $ref to resolve to $expected"
+                exit 1
+              fi
+            done
           done

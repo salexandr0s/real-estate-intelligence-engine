@@ -43,6 +43,7 @@ import {
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { createPipeline } from '../apps/worker-processing/src/pipeline-factory.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import { checkSourceRunnable } from '../apps/worker-scraper/src/source-guard.js';
 import { CliScrapeOutcome, ingestCliDetail } from './scrape-outcome.js';
 import type { CrawlProfile, RequestPlan } from '@immoradar/contracts';
 import { sources, scrapeRuns, listings, query, listingPois, closePool } from '@immoradar/db';
@@ -145,18 +146,14 @@ async function runScrape(
   let browser: Browser | null = null;
 
   try {
-    browser = await chromium.launch({ headless: config.playwright.headless });
-
     for (const sourceCode of sourceCodes) {
-      const source = await sources.findByCode(sourceCode);
-      if (!source) {
-        log.warn(`Source "${sourceCode}" not found, skipping`);
+      const gate = await checkSourceRunnable(sourceCode);
+      if (!gate.runnable) {
+        log.warn('Skipping source', { sourceCode, reason: gate.reason });
         continue;
       }
-      if (!source.isActive) {
-        log.warn(`Source "${sourceCode}" is not active, skipping`);
-        continue;
-      }
+      const { source } = gate;
+      browser ??= await chromium.launch({ headless: config.playwright.headless });
 
       log.info(`[scrape] Starting: ${sourceCode}`);
 

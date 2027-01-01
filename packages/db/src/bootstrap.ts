@@ -136,9 +136,12 @@ export const DEFAULT_SOURCE_SEEDS: readonly SourceSeed[] = [
     priority: 60,
     concurrencyLimit: 1,
     parserVersion: 4,
-    legalStatus: 'review_required',
-    isActive: true,
-    config: { crawlProfile: defaultCrawlProfile },
+    legalStatus: 'disabled',
+    isActive: false,
+    config: {
+      crawlProfile: defaultCrawlProfile,
+      disabledReason: 'Awaiting authorization for automated RE/MAX access',
+    },
   },
   {
     code: 'edikte',

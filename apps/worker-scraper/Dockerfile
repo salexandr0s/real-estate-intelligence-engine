@@ -11,20 +11,7 @@ RUN npm ci --ignore-scripts
 RUN npm run build
 RUN npm prune --omit=dev --workspaces --include-workspace-root --ignore-scripts
 
-# Assemble a curated runtime tree so the final image does not carry the full repo.
-RUN mkdir -p /runtime/apps /runtime/packages \
-    && cp package.json package-lock.json /runtime/ \
-    && cp -R node_modules /runtime/node_modules \
-    && find apps -mindepth 1 -maxdepth 1 -type d -print0 | while IFS= read -r -d '' dir; do \
-      mkdir -p "/runtime/$dir"; \
-      cp "$dir/package.json" "/runtime/$dir/package.json"; \
-      if [ -d "$dir/dist" ]; then cp -R "$dir/dist" "/runtime/$dir/dist"; fi; \
-    done \
-    && find packages -mindepth 1 -maxdepth 1 -type d -print0 | while IFS= read -r -d '' dir; do \
-      mkdir -p "/runtime/$dir"; \
-      cp "$dir/package.json" "/runtime/$dir/package.json"; \
-      if [ -d "$dir/dist" ]; then cp -R "$dir/dist" "/runtime/$dir/dist"; fi; \
-    done
+RUN sh scripts/runtime/assemble-container.sh
 
 # ── Runtime ─────────────────────────────────────────────────────────
 # Playwright base image includes Chromium and system dependencies. It installs its own Node, 24 as
@@ -33,9 +20,11 @@ FROM mcr.microsoft.com/playwright:v1.64.1-noble
 
 WORKDIR /app
 
-# The base image ships apt 2.8.3, which carries a HIGH advisory (CVE-2026-109518) that fails the CD scan.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0t64 \
+# Keep the apt fix and update the affected Ubuntu packages in the pinned Playwright image.
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove --only-upgrade \
+        apt libapt-pkg6.0t64 dbus dbus-bin dbus-daemon dbus-session-bus-common \
+        dbus-system-bus-common dbus-user-session libdbus-1-3 libc-bin libc6 login passwd \
     && rm -rf /var/lib/apt/lists/*
 
 # Remove package managers from the runtime image; the container only needs Node.js to start the worker.

@@ -15,7 +15,9 @@ env:
 
 jobs:
   canary:
-    runs-on: ubuntu-latest
+    # Match the desktop runtime for FindMyHome. On hosted Ubuntu, its search
+    # repeatedly timed out before the first HTTP response.
+    runs-on: ${{ matrix.source == 'findmyhome' && 'macos-latest' || 'ubuntu-latest' }}
     permissions:
       contents: read
 
@@ -54,6 +56,8 @@ jobs:
         timeout-minutes: 5
         env:
           NODE_ENV: production
+          # Only the initial search GET can retry, and only if no response arrived.
+          CANARY_RETRY_NO_RESPONSE: ${{ matrix.source == 'findmyhome' }}
           CANARY_REPORT_PATH: canary-${{ matrix.source }}.log
 
       - name: Upload canary report on failure

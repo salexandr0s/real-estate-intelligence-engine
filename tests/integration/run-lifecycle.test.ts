@@ -149,24 +149,28 @@ describe('source gating', () => {
 
     const codes = (await sources.findActive()).map((source) => source.code);
     expect(codes).not.toContain('willhaben');
-    // The seed marks openimmo legally disabled.
     expect(codes).not.toContain('openimmo');
+    expect(codes).not.toContain('remax');
   });
 
-  it('never switches on a legally disabled source', async () => {
-    const openimmo = await sources.findByCode('openimmo');
-    const refused = await sources.updateSettings(openimmo!.id, {
-      isActive: true,
-      crawlIntervalMinutes: 240,
-    });
-    expect(refused).toMatchObject({ outcome: 'legally_disabled' });
-    expect((await sources.findByCode('openimmo'))?.crawlIntervalMinutes).toBe(
-      openimmo!.crawlIntervalMinutes,
-    );
+  it.each(['openimmo', 'remax'])(
+    'keeps %s disabled through individual and bulk resume',
+    async (code) => {
+      const source = await sources.findByCode(code);
+      const refused = await sources.updateSettings(source!.id, {
+        isActive: true,
+        crawlIntervalMinutes: 240,
+      });
+      expect(refused).toMatchObject({ outcome: 'legally_disabled' });
 
-    await sources.updateAllActive(true);
-    expect((await sources.findByCode('openimmo'))?.isActive).toBe(false);
-  });
+      await sources.updateAllActive(true);
+      expect(await sources.findByCode(code)).toMatchObject({
+        isActive: false,
+        legalStatus: 'disabled',
+        crawlIntervalMinutes: source!.crawlIntervalMinutes,
+      });
+    },
+  );
 
   it('keeps the disable reason until the owner switches the source back on', async () => {
     await sources.disableWithReason(sourceId, 'five failed runs');
