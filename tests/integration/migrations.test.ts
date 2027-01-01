@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { runMigrations, query, marketBaselines } from '@immoradar/db';
 import { DEFAULT_SOURCE_SEEDS, seed } from '../../packages/db/seeds/seed.js';
@@ -94,6 +95,46 @@ describe('migration quality', () => {
 
       const sources = await query<{ count: string }>('SELECT count(*)::text AS count FROM sources');
       expect(Number(sources[0]?.count)).toBe(DEFAULT_SOURCE_SEEDS.length);
+    });
+  });
+
+  describe('RE/MAX access on upgrade', () => {
+    const pause = readFileSync('packages/db/migrations/032-pause-remax.sql', 'utf8');
+
+    it('pauses only the old RE/MAX default and preserves its crawl settings', async () => {
+      await seed();
+      await query(`UPDATE sources SET is_active = TRUE, legal_status = 'review_required',
+                   config = config - 'disabledReason' WHERE code = 'remax'`);
+      const readOthers = () => query(`SELECT * FROM sources WHERE code <> 'remax' ORDER BY code`);
+      const others = await readOthers();
+
+      await query(pause);
+
+      expect(
+        await query(`SELECT is_active, legal_status, config FROM sources WHERE code = 'remax'`),
+      ).toMatchObject([
+        {
+          is_active: false,
+          legal_status: 'disabled',
+          config: {
+            crawlProfile: { regions: ['wien'] },
+            disabledReason: expect.stringContaining('authorization'),
+          },
+        },
+      ]);
+      expect(await readOthers()).toEqual(others);
+    });
+
+    it.each(['approved', 'disabled'])('respects an existing %s decision', async (status) => {
+      await seed();
+      await query(`UPDATE sources SET legal_status = $1, is_active = $2 WHERE code = 'remax'`, [
+        status,
+        status === 'approved',
+      ]);
+      const readSource = () => query(`SELECT * FROM sources WHERE code = 'remax'`);
+      const before = await readSource();
+      await query(pause);
+      expect(await readSource()).toEqual(before);
     });
   });
 

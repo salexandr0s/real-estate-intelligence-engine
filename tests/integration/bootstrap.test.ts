@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { bootstrapDefaults, DEFAULT_SOURCE_SEEDS, query, runMigrations } from '@immoradar/db';
+import {
+  bootstrapDefaults,
+  DEFAULT_SOURCE_SEEDS,
+  query,
+  runMigrations,
+  sources,
+} from '@immoradar/db';
 import { createPostgresTestDatabase } from './helpers/postgres-test-db.js';
 
 const POI_FILE = path.resolve(__dirname, '../../packages/db/data/vienna-pois.json');
@@ -46,6 +52,11 @@ describe('bootstrapDefaults', () => {
 
     expect(await query('SELECT id, email FROM app_users')).toEqual([{ id: '1', email: null }]);
     expect(await countRows('sources')).toBe(DEFAULT_SOURCE_SEEDS.length);
+    expect(await sources.findByCode('remax')).toMatchObject({
+      isActive: false,
+      legalStatus: 'disabled',
+      config: { disabledReason: expect.stringContaining('authorization') },
+    });
     expect(await countRows('pois')).toBe(poiCount);
   });
 
