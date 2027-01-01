@@ -11,20 +11,7 @@ RUN npm ci --ignore-scripts
 RUN npm run build
 RUN npm prune --omit=dev --workspaces --include-workspace-root --ignore-scripts
 
-# Assemble a curated runtime tree so the final image does not carry the full repo.
-RUN mkdir -p /runtime/apps /runtime/packages \
-    && cp package.json package-lock.json /runtime/ \
-    && cp -R node_modules /runtime/node_modules \
-    && find apps -mindepth 1 -maxdepth 1 -type d -print0 | while IFS= read -r -d '' dir; do \
-      mkdir -p "/runtime/$dir"; \
-      cp "$dir/package.json" "/runtime/$dir/package.json"; \
-      if [ -d "$dir/dist" ]; then cp -R "$dir/dist" "/runtime/$dir/dist"; fi; \
-    done \
-    && find packages -mindepth 1 -maxdepth 1 -type d -print0 | while IFS= read -r -d '' dir; do \
-      mkdir -p "/runtime/$dir"; \
-      cp "$dir/package.json" "/runtime/$dir/package.json"; \
-      if [ -d "$dir/dist" ]; then cp -R "$dir/dist" "/runtime/$dir/dist"; fi; \
-    done
+RUN sh scripts/runtime/assemble-container.sh
 
 # ── Runtime ─────────────────────────────────────────────────────────
 # Playwright base image includes Chromium and system dependencies. It installs its own Node, 24 as

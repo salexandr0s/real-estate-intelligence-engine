@@ -57,6 +57,14 @@ jobs:
               .
           done
 
+      - name: Check packaged entry points offline
+        run: |
+          for image in api worker-scraper worker-processing; do
+            ref="$IMAGE_PREFIX/$image:$IMAGE_SHA"
+            docker run --rm --network none "$ref" node --check "apps/$image/dist/main.js"
+            docker run --rm --network none "$ref" node -e "require('@immoradar/db')"
+          done
+
       - name: Prepare scan artifact directory
         run: mkdir -p .trivy
 
