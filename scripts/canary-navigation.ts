@@ -9,10 +9,27 @@ import {
 } from '@immoradar/scraper-core';
 import type { BrowserContextOptions } from 'playwright';
 
-/** Leave Chromium's platform, version and viewport intact for the Der Standard check. */
+/** Read Der Standard's server HTML with Chromium's own platform, version and viewport. */
 export function canaryBrowserProfile(sourceCode: string): BrowserContextOptions {
-  if (sourceCode === 'derstandard') return {};
+  if (sourceCode === 'derstandard') return { javaScriptEnabled: false, serviceWorkers: 'block' };
   return { viewport: pickRandomViewport(), userAgent: pickRandomUserAgent() };
+}
+
+interface PageRequest {
+  method(): string;
+  url(): string;
+  isNavigationRequest(): boolean;
+  frame(): { parentFrame(): unknown };
+}
+
+/** Only the planned GET consumes a slot. Frames and subresources must not add traffic. */
+export function isPlannedDocument(request: PageRequest, plannedUrl: string): boolean {
+  return (
+    request.method() === 'GET' &&
+    request.url() === plannedUrl &&
+    request.isNavigationRequest() &&
+    request.frame().parentFrame() === null
+  );
 }
 
 /** Share one bucket across the search and all sampled details. */
@@ -37,6 +54,14 @@ export function reportedListingCount(counts: {
   listingsFound: number;
 }): number | null {
   return counts.listPages > 0 ? counts.listingsFound : null;
+}
+
+/** A timeout waiting for the DOM must not hide a refusal already received in the headers. */
+export function navigationError(error: unknown, status: number | null, url: string): unknown {
+  if (status !== null && status >= 400 && !(error instanceof HttpStatusError)) {
+    return new HttpStatusError(status, url);
+  }
+  return error;
 }
 
 interface NavigationFailure {

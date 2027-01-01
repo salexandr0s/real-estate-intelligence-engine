@@ -28,6 +28,7 @@ import {
   classifyScraperError,
   assertCanaryDetail,
   HttpStatusError,
+  isEmptyDocument,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
   setupRequestInterception,
@@ -35,13 +36,18 @@ import {
 } from '@immoradar/scraper-core';
 import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@immoradar/contracts';
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
-import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import {
+  EmptyPageError,
+  throwIfBlockedSearchPage,
+} from '../apps/worker-scraper/src/page-errors.js';
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
 import {
   assertSearchResponse,
   canaryBrowserProfile,
   canRetrySearch,
   createCanaryPacer,
+  isPlannedDocument,
+  navigationError,
   reportedListingCount,
 } from './canary-navigation.js';
 
@@ -156,6 +162,18 @@ async function crawl(
     detailCaptured: 0,
   };
   const waitForNavigation = createCanaryPacer(sourceCode);
+  let plannedUrl = '';
+  if (sourceCode === 'derstandard') {
+    // The usual filter allows same-site requests outside the navigation budget.
+    await context.route('**/*', async (route) => {
+      if (!isPlannedDocument(route.request(), plannedUrl)) return route.abort('blockedbyclient');
+      plannedUrl = '';
+      await route.continue();
+    });
+  } else {
+    await setupRequestInterception(context);
+  }
+
   async function openPage() {
     const newPage = await context.newPage();
     newPage.setDefaultTimeout(30_000);
@@ -184,18 +202,16 @@ async function crawl(
 
     page.on('response', onResponse);
     try {
+      plannedUrl = plan.url;
       return await navigateForCapture(page, plan, { sourceCode, navigationTimeoutMs });
     } catch (error) {
-      if (
-        process.env.CANARY_RETRY_NO_RESPONSE !== 'true' ||
-        !canRetrySearch({ plan, phase, index, attempt, status, error })
-      )
-        throw error;
-
+      const retry =
+        process.env.CANARY_RETRY_NO_RESPONSE === 'true' &&
+        canRetrySearch({ plan, phase, index, attempt, status, error });
       // Cancel the outstanding GET before trying again in the same context. A response
       // arriving while the page closes also rules out a retry, even if it is a redirect.
-      await page.close();
-      if (status !== null) throw error;
+      if (retry) await page.close();
+      if (!retry || status !== null) throw navigationError(error, status, plan.url);
     } finally {
       page.off('response', onResponse);
       report({
@@ -238,6 +254,7 @@ async function crawl(
       assertSearchResponse(nav);
       const html = await page.content();
       report({ stage: 'list', index: n, ...pageShape(nav, plan, html) });
+      if (isEmptyDocument(html)) throw new EmptyPageError();
       const result = await adapter.extractDiscoveryPage({
         page,
         requestPlan: { ...plan, metadata: { ...plan.metadata, html } },
@@ -362,12 +379,11 @@ async function main(): Promise<void> {
   try {
     browser = await chromium.launch({ headless: config.playwright.headless });
     context = await browser.newContext({
-      ...canaryBrowserProfile(sourceCode),
       locale: DEFAULT_BROWSER_CONTEXT_CONFIG.locale,
       timezoneId: DEFAULT_BROWSER_CONTEXT_CONFIG.timezoneId,
       javaScriptEnabled: DEFAULT_BROWSER_CONTEXT_CONFIG.javaScriptEnabled,
+      ...canaryBrowserProfile(sourceCode),
     });
-    await setupRequestInterception(context);
     counts = await crawl(
       context,
       adapter,

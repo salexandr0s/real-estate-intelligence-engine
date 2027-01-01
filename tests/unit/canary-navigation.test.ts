@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { classifyScraperError } from '@immoradar/scraper-core';
 import {
   assertSearchResponse,
   canaryBrowserProfile,
   canRetrySearch,
   createCanaryPacer,
+  isPlannedDocument,
+  navigationError,
   reportedListingCount,
 } from '../../scripts/canary-navigation.js';
 
@@ -58,9 +61,32 @@ describe('canary search results', () => {
   });
 });
 
+describe('Der Standard request budget', () => {
+  const url = 'https://immobilien.derstandard.at/suche/wien/kaufen-wohnung';
+  const document = {
+    method: () => 'GET',
+    url: () => url,
+    isNavigationRequest: () => true,
+    frame: () => ({ parentFrame: () => null }),
+  };
+
+  it('admits only the planned top-level GET', () => {
+    expect(isPlannedDocument(document, url)).toBe(true);
+    expect(isPlannedDocument(document, '')).toBe(false);
+    expect(isPlannedDocument(document, url + '?page=2')).toBe(false);
+    expect(isPlannedDocument({ ...document, method: () => 'POST' }, url)).toBe(false);
+    expect(isPlannedDocument({ ...document, isNavigationRequest: () => false }, url)).toBe(false);
+    const frame = () => ({ parentFrame: () => document.frame() });
+    expect(isPlannedDocument({ ...document, frame }, url)).toBe(false);
+  });
+});
+
 describe('canary browser profile', () => {
-  it('uses the real Chromium defaults for Der Standard on every runner', () => {
-    expect(canaryBrowserProfile('derstandard')).toEqual({});
+  it('reads Der Standard HTML without launching the client app or overriding browser identity', () => {
+    expect(canaryBrowserProfile('derstandard')).toEqual({
+      javaScriptEnabled: false,
+      serviceWorkers: 'block',
+    });
   });
 
   it.each(['willhaben', 'immoscout24', 'wohnnet', 'findmyhome'])(
@@ -69,6 +95,8 @@ describe('canary browser profile', () => {
       const profile = canaryBrowserProfile(sourceCode);
       expect(profile.userAgent).toBeTruthy();
       expect(profile.viewport?.width).toBeGreaterThan(0);
+      expect(profile.javaScriptEnabled).toBeUndefined();
+      expect(profile.serviceWorkers).toBeUndefined();
     },
   );
 });
@@ -83,6 +111,16 @@ const timeout = {
 } as const;
 
 describe('unanswered canary search', () => {
+  it.each([403, 429, 503])('stops on HTTP %i even if the body times out', (status) => {
+    const error = navigationError(timeout.error, status, timeout.plan.url);
+    expect(error).toMatchObject({ statusCode: status });
+    expect(classifyScraperError(error)).toBe('soft_anti_bot');
+  });
+
+  it.each([null, 200, 302])('preserves the timeout with status %s', (status) => {
+    expect(navigationError(timeout.error, status, timeout.plan.url)).toBe(timeout.error);
+  });
+
   it('allows one retry for an initial GET with no document response', () => {
     expect(canRetrySearch(timeout)).toBe(true);
     expect(canRetrySearch({ ...timeout, attempt: 2 })).toBe(false);
