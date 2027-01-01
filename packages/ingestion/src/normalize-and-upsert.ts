@@ -1,8 +1,8 @@
 import type {
   CanonicalListingInput,
+  ExtractionStatus,
   ListingStatus,
   NormalizationContext,
-  NormalizationResult,
   OperationType,
   PropertyType,
   SourceNormalizer,
@@ -134,7 +134,7 @@ export class NormalizeAndUpsert {
   async process(
     sourceCode: string,
     rawPayload: SourceRawListingBase,
-    context: NormalizationContext,
+    context: NormalizationContext & { extractionStatus?: ExtractionStatus },
     scrapeRunId: number,
   ): Promise<NormalizeAndUpsertResult> {
     const normalizer = this.normalizers.get(sourceCode);
@@ -142,19 +142,25 @@ export class NormalizeAndUpsert {
       throw new Error(`No normalizer registered for source: ${sourceCode}`);
     }
 
-    // 1. Normalize
-    const result: NormalizationResult = normalizer.normalize(rawPayload, context);
+    // Failed parsers can leave convincing fields behind. Only independent lifecycle evidence
+    // may change the stored listing, and a challenge supplies no evidence at all.
+    const extractionStatus =
+      context.availabilityStatus === 'blocked'
+        ? 'blocked'
+        : (context.extractionStatus ?? 'captured');
+    const result =
+      extractionStatus === 'captured' ? normalizer.normalize(rawPayload, context) : null;
 
-    const existingLookupSourceId = result.listing?.sourceId ?? context.sourceId;
-    const existingLookupSourceKey = result.listing?.sourceListingKey ?? context.sourceListingKey;
+    const existingLookupSourceId = result?.listing?.sourceId ?? context.sourceId;
+    const existingLookupSourceKey = result?.listing?.sourceListingKey ?? context.sourceListingKey;
     const existing = await this.deps.findExistingListing(
       existingLookupSourceId,
       existingLookupSourceKey,
     );
 
-    if (!result.success || !result.listing) {
+    if (!result?.success || !result.listing) {
       const lifecycleStatus = resolveLifecycleStatus(
-        context.availabilityStatus,
+        extractionStatus === 'blocked' ? 'blocked' : context.availabilityStatus,
         context.responseStatus,
         existing?.operationType,
       );
@@ -162,17 +168,18 @@ export class NormalizeAndUpsert {
         return this.applyLifecycleStatusOnlyUpdate(existing, lifecycleStatus, context, scrapeRunId);
       }
 
+      const errors = result?.errors ?? [extractionStatus];
       log.warn('Normalization failed', {
         sourceCode,
         sourceListingKey: context.sourceListingKey,
-        errors: result.errors,
+        errors,
       });
       return {
         listingId: 0,
         listingVersionId: null,
         isNew: false,
         versionReason: null,
-        warnings: result.errors,
+        warnings: errors,
         listing: null,
       };
     }

@@ -84,18 +84,17 @@ describe('ingestion worker detail outcomes', () => {
   // Only a parsed page shows the parser still works, and the stale check relies on that.
   it.each<[string, string, Record<string, unknown>, number]>([
     ['a loaded page with no listing', 'inconclusive', {}, 0],
-    ['a page saying the listing sold', 'gone', { availabilityStatus: 'sold' }, 0],
+    [
+      'a sold notice without listing fields',
+      'gone',
+      { extractionStatus: 'parse_failed', availabilityStatus: 'sold', responseStatus: 200 },
+      0,
+    ],
     [
       'a 404 that updated the stored listing',
       'gone',
-      { availabilityStatus: 'not_found', responseStatus: 404 },
+      { extractionStatus: 'parse_failed', availabilityStatus: 'not_found', responseStatus: 404 },
       22,
-    ],
-    [
-      'a live page the parser called not found',
-      'inconclusive',
-      { availabilityStatus: 'not_found', responseStatus: 200 },
-      0,
     ],
   ])('records %s as %s', async (_, outcome, capture, listingId) => {
     hoisted.ingestDetailCapture.mockResolvedValue(ingestedListing(listingId));
@@ -105,11 +104,21 @@ describe('ingestion worker detail outcomes', () => {
     expect(hoisted.recordDetailOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome }));
   });
 
-  it('records nothing for an error page, which says nothing about the listing', async () => {
+  it.each([
+    { responseStatus: 500 },
+    { responseStatus: 200, availabilityStatus: 'not_found' },
+    { responseStatus: 200, extractionStatus: 'captured', availabilityStatus: 'not_found' },
+    { responseStatus: 200, extractionStatus: 'parse_failed', availabilityStatus: 'rented' },
+    { responseStatus: 200, extractionStatus: 'parse_failed', availabilityStatus: 'unknown' },
+    { responseStatus: 200, extractionStatus: 'parse_failed', availabilityStatus: 'not_found' },
+    { responseStatus: 298, extractionStatus: 'blocked', availabilityStatus: 'sold' },
+    { responseStatus: 200, extractionStatus: 'captured', availabilityStatus: 'blocked' },
+  ])('keeps the raw capture without a strike or a successful sighting for %o', async (capture) => {
     hoisted.ingestDetailCapture.mockResolvedValue(ingestedListing(0));
 
-    await processJob(job({ responseStatus: 500 }));
+    await processJob(job(capture));
 
+    expect(hoisted.ingestDetailCapture).toHaveBeenCalledOnce();
     expect(hoisted.recordDetailOutcome).not.toHaveBeenCalled();
   });
 

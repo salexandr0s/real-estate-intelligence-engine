@@ -1,5 +1,6 @@
 import type { DetailCapture, ProcessingRunMetrics, RawListingUpsert } from '@immoradar/contracts';
 import { createLogger } from '@immoradar/observability';
+import { resolveLifecycleStatus } from './normalize-and-upsert.js';
 
 const log = createLogger('ingestion:raw');
 
@@ -17,6 +18,7 @@ export interface IngestRawResult {
   isNewSnapshot: boolean;
   sourceListingKey: string;
   contentSha256: string;
+  extractionStatus: RawListingUpsert['extractionStatus'];
 }
 
 export interface RawIngestionDeps {
@@ -41,6 +43,7 @@ export class IngestRawListing {
       capture.payload as unknown as Record<string, unknown>,
     );
 
+    const { extractionStatus, isDeletedAtSource } = resolveRawStatus(capture);
     const upsertInput: RawListingUpsert = {
       sourceId,
       sourceListingKey,
@@ -49,7 +52,7 @@ export class IngestRawListing {
       detailUrl: capture.detailUrl,
       discoveryUrl: capture.discoveryUrl ?? null,
       payloadFormat: 'json',
-      extractionStatus: resolveRawExtractionStatus(capture),
+      extractionStatus,
       responseStatus: capture.responseStatus ?? null,
       responseHeaders: capture.responseHeaders ?? {},
       rawPayload: capture.payload as unknown as Record<string, unknown>,
@@ -59,7 +62,7 @@ export class IngestRawListing {
       contentSha256,
       parserVersion: capture.parserVersion,
       scrapeRunId,
-      isDeletedAtSource: isDeletedAtSource(capture.availabilityStatus),
+      isDeletedAtSource,
       meta: buildRawMeta(capture),
     };
 
@@ -89,6 +92,7 @@ export class IngestRawListing {
       isNewSnapshot: isNew,
       sourceListingKey,
       contentSha256,
+      extractionStatus,
     };
   }
 
@@ -100,16 +104,26 @@ export class IngestRawListing {
   }
 }
 
-function resolveRawExtractionStatus(
+function resolveRawStatus(
   capture: DetailCapture<unknown>,
-): RawListingUpsert['extractionStatus'] {
-  if (capture.availabilityStatus === 'not_found') return 'not_found';
-  if (capture.availabilityStatus === 'blocked') return 'blocked';
-  return capture.extractionStatus;
-}
-
-function isDeletedAtSource(status: DetailCapture<unknown>['availabilityStatus']): boolean {
-  return status === 'removed' || status === 'not_found';
+): Pick<RawListingUpsert, 'extractionStatus' | 'isDeletedAtSource'> {
+  if (capture.extractionStatus === 'blocked' || capture.availabilityStatus === 'blocked') {
+    return { extractionStatus: 'blocked', isDeletedAtSource: false };
+  }
+  const isDeletedAtSource =
+    resolveLifecycleStatus(capture.availabilityStatus, capture.responseStatus, null) ===
+    'withdrawn';
+  if (capture.availabilityStatus === 'not_found') {
+    return {
+      extractionStatus: isDeletedAtSource ? 'not_found' : 'parse_failed',
+      isDeletedAtSource,
+    };
+  }
+  const status = capture.responseStatus;
+  if (status != null && (status < 200 || status >= 300)) {
+    return { extractionStatus: 'parse_failed', isDeletedAtSource: false };
+  }
+  return { extractionStatus: capture.extractionStatus, isDeletedAtSource };
 }
 
 function buildRawMeta(capture: DetailCapture<unknown>): Record<string, unknown> {

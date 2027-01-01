@@ -2,14 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { IngestRawListing } from '../../packages/ingestion/src/ingest-raw.ts';
 
 describe('IngestRawListing lifecycle metadata', () => {
-  it('maps not_found availability into raw lifecycle fields', async () => {
-    let capturedInput: Record<string, unknown> | null = null;
+  it.each([
+    [404, true],
+    [200, false],
+    [null, false],
+  ] as const)('not_found at HTTP %s, deleted=%s', async (responseStatus, isDeletedAtSource) => {
+    const upsertRawSnapshot = vi.fn().mockResolvedValue({ id: 42, isNew: true });
 
     const ingestor = new IngestRawListing({
-      upsertRawSnapshot: vi.fn(async (input) => {
-        capturedInput = input as unknown as Record<string, unknown>;
-        return { id: 42, isNew: true };
-      }),
+      upsertRawSnapshot,
       updateScrapeRunMetrics: vi.fn(async () => {}),
       computeContentHash: vi.fn(() => 'a'.repeat(64)),
     });
@@ -26,18 +27,21 @@ describe('IngestRawListing lifecycle metadata', () => {
         parserVersion: 2,
         extractionStatus: 'parse_failed',
         availabilityStatus: 'not_found',
+        responseStatus,
       },
       7,
       99,
     );
 
-    expect(capturedInput).toMatchObject({
-      extractionStatus: 'not_found',
-      isDeletedAtSource: true,
-      meta: {
-        availabilityStatus: 'not_found',
-        lifecycleEvidenceSource: 'adapter.detectAvailability',
-      },
-    });
+    expect(upsertRawSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extractionStatus: isDeletedAtSource ? 'not_found' : 'parse_failed',
+        isDeletedAtSource,
+        meta: {
+          availabilityStatus: 'not_found',
+          lifecycleEvidenceSource: 'adapter.detectAvailability',
+        },
+      }),
+    );
   });
 });
