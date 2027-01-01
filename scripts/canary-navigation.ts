@@ -1,4 +1,12 @@
 import type { RequestPlan } from '@immoradar/contracts';
+import { pickRandomUserAgent, pickRandomViewport } from '@immoradar/scraper-core';
+import type { BrowserContextOptions } from 'playwright';
+
+/** Leave Chromium's platform, version and viewport intact for the Der Standard check. */
+export function canaryBrowserProfile(sourceCode: string): BrowserContextOptions {
+  if (sourceCode === 'derstandard') return {};
+  return { viewport: pickRandomViewport(), userAgent: pickRandomUserAgent() };
+}
 
 interface NavigationFailure {
   plan: RequestPlan;

@@ -32,8 +32,6 @@ import {
   HttpStatusError,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
-  pickRandomViewport,
-  pickRandomUserAgent,
   setupRequestInterception,
   type CaptureNavigation,
 } from '@immoradar/scraper-core';
@@ -41,7 +39,7 @@ import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@i
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
-import { canRetrySearch } from './canary-navigation.js';
+import { canaryBrowserProfile, canRetrySearch } from './canary-navigation.js';
 
 const SUCCESS_THRESHOLD = 0.8;
 const MAX_DETAIL_SAMPLES = 3;
@@ -362,10 +360,9 @@ async function main(): Promise<void> {
   try {
     browser = await chromium.launch({ headless: config.playwright.headless });
     context = await browser.newContext({
-      viewport: pickRandomViewport(),
+      ...canaryBrowserProfile(sourceCode),
       locale: DEFAULT_BROWSER_CONTEXT_CONFIG.locale,
       timezoneId: DEFAULT_BROWSER_CONTEXT_CONFIG.timezoneId,
-      userAgent: pickRandomUserAgent(),
       javaScriptEnabled: DEFAULT_BROWSER_CONTEXT_CONFIG.javaScriptEnabled,
     });
     await setupRequestInterception(context);
@@ -384,13 +381,15 @@ async function main(): Promise<void> {
   const successRate =
     counts.detailAttempted > 0 ? counts.detailCaptured / counts.detailAttempted : 0;
   const passed = successRate >= SUCCESS_THRESHOLD;
-  report({ stage: 'summary', ...counts, passed });
+  // An unanswered or refused first search tells us nothing about listing inventory.
+  const listingsFound = counts.listPages > 0 ? counts.listingsFound : null;
+  report({ stage: 'summary', ...counts, listingsFound, passed });
 
   console.log('\n=== Canary Crawl Report ===');
   console.log(`Source:           ${sourceCode}`);
   console.log(`Duration:         ${((Date.now() - startTime) / 1000).toFixed(1)}s`);
   console.log(`List pages:       ${counts.listPages}`);
-  console.log(`Listings found:   ${counts.listingsFound}`);
+  console.log(`Listings found:   ${listingsFound ?? 'unknown (no search page captured)'}`);
   console.log(`Detail attempted: ${counts.detailAttempted}`);
   console.log(`Detail captured:  ${counts.detailCaptured}`);
   console.log(`Success rate:     ${(successRate * 100).toFixed(0)}%`);

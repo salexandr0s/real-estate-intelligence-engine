@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { canRetrySearch } from '../../scripts/canary-navigation.js';
+import { canaryBrowserProfile, canRetrySearch } from '../../scripts/canary-navigation.js';
+
+describe('canary browser profile', () => {
+  it('uses the real Chromium defaults for Der Standard on every runner', () => {
+    expect(canaryBrowserProfile('derstandard')).toEqual({});
+  });
+
+  it.each(['willhaben', 'immoscout24', 'wohnnet', 'findmyhome'])(
+    'keeps the existing browser settings for %s',
+    (sourceCode) => {
+      const profile = canaryBrowserProfile(sourceCode);
+      expect(profile.userAgent).toBeTruthy();
+      expect(profile.viewport?.width).toBeGreaterThan(0);
+    },
+  );
+});
 
 const timeout = {
   plan: { url: 'https://example.test/search' },
