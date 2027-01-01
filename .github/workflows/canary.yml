@@ -15,7 +15,9 @@ env:
 
 jobs:
   canary:
-    runs-on: ubuntu-latest
+    # Match the desktop runtime for FindMyHome. On hosted Ubuntu, its search
+    # repeatedly timed out before the first HTTP response.
+    runs-on: ${{ matrix.source == 'findmyhome' && 'macos-latest' || 'ubuntu-latest' }}
     permissions:
       contents: read
 
