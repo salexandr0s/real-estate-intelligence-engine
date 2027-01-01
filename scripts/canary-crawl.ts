@@ -25,12 +25,16 @@ import type { Browser, BrowserContext, Response } from 'playwright';
 
 import { loadCanaryConfig } from '@immoradar/config';
 import {
+  PerDomainRateLimiter,
+  pageNavigationDelay,
   classifyScraperError,
   assertCanaryDetail,
   HttpStatusError,
   isEmptyDocument,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
+  pickRandomViewport,
+  pickRandomUserAgent,
   setupRequestInterception,
   type CaptureNavigation,
 } from '@immoradar/scraper-core';
@@ -43,10 +47,7 @@ import {
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
 import {
   assertSearchResponse,
-  canaryBrowserProfile,
   canRetrySearch,
-  createCanaryPacer,
-  isPlannedDocument,
   navigationError,
   reportedListingCount,
 } from './canary-navigation.js';
@@ -161,19 +162,7 @@ async function crawl(
     detailAttempted: 0,
     detailCaptured: 0,
   };
-  const waitForNavigation = createCanaryPacer(sourceCode);
-  let plannedUrl = '';
-  if (sourceCode === 'derstandard') {
-    // The usual filter allows same-site requests outside the navigation budget.
-    await context.route('**/*', async (route) => {
-      if (!isPlannedDocument(route.request(), plannedUrl)) return route.abort('blockedbyclient');
-      plannedUrl = '';
-      await route.continue();
-    });
-  } else {
-    await setupRequestInterception(context);
-  }
-
+  const rateLimiter = new PerDomainRateLimiter(12);
   async function openPage() {
     const newPage = await context.newPage();
     newPage.setDefaultTimeout(30_000);
@@ -202,7 +191,6 @@ async function crawl(
 
     page.on('response', onResponse);
     try {
-      plannedUrl = plan.url;
       return await navigateForCapture(page, plan, { sourceCode, navigationTimeoutMs });
     } catch (error) {
       const retry =
@@ -226,7 +214,8 @@ async function crawl(
     }
 
     console.warn('Search timed out before any response. Retrying once in the same session.');
-    await waitForNavigation();
+    await rateLimiter.waitForSlot(sourceCode);
+    await pageNavigationDelay();
     page = await openPage();
     return navigate(plan, phase, index, attempt + 1);
   }
@@ -248,7 +237,8 @@ async function crawl(
     const plan: RequestPlan = next;
     next = null; // A failed or empty page ends the crawl, as in the discovery worker
 
-    await waitForNavigation();
+    await rateLimiter.waitForSlot(sourceCode);
+    await pageNavigationDelay();
     try {
       const nav = await navigate(plan, 'list', n);
       assertSearchResponse(nav);
@@ -288,7 +278,8 @@ async function crawl(
     const n = index + 1;
     counts.detailAttempted++;
 
-    await waitForNavigation();
+    await rateLimiter.waitForSlot(sourceCode);
+    await pageNavigationDelay();
     try {
       const plan = (await adapter.buildDetailRequest(item)) ?? { url: item.detailUrl };
       const nav = await navigate(plan, 'detail', n);
@@ -379,11 +370,13 @@ async function main(): Promise<void> {
   try {
     browser = await chromium.launch({ headless: config.playwright.headless });
     context = await browser.newContext({
+      viewport: pickRandomViewport(),
       locale: DEFAULT_BROWSER_CONTEXT_CONFIG.locale,
       timezoneId: DEFAULT_BROWSER_CONTEXT_CONFIG.timezoneId,
+      userAgent: pickRandomUserAgent(),
       javaScriptEnabled: DEFAULT_BROWSER_CONTEXT_CONFIG.javaScriptEnabled,
-      ...canaryBrowserProfile(sourceCode),
     });
+    await setupRequestInterception(context);
     counts = await crawl(
       context,
       adapter,

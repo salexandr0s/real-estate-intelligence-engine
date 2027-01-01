@@ -1,47 +1,5 @@
 import type { RequestPlan } from '@immoradar/contracts';
-import {
-  HttpStatusError,
-  PerDomainRateLimiter,
-  pageNavigationDelay,
-  pickRandomUserAgent,
-  pickRandomViewport,
-  type CaptureNavigation,
-} from '@immoradar/scraper-core';
-import type { BrowserContextOptions } from 'playwright';
-
-/** Read Der Standard's server HTML with Chromium's own platform, version and viewport. */
-export function canaryBrowserProfile(sourceCode: string): BrowserContextOptions {
-  if (sourceCode === 'derstandard') return { javaScriptEnabled: false, serviceWorkers: 'block' };
-  return { viewport: pickRandomViewport(), userAgent: pickRandomUserAgent() };
-}
-
-interface PageRequest {
-  method(): string;
-  url(): string;
-  isNavigationRequest(): boolean;
-  frame(): { parentFrame(): unknown };
-}
-
-/** Only the planned GET consumes a slot. Frames and subresources must not add traffic. */
-export function isPlannedDocument(request: PageRequest, plannedUrl: string): boolean {
-  return (
-    request.method() === 'GET' &&
-    request.url() === plannedUrl &&
-    request.isNavigationRequest() &&
-    request.frame().parentFrame() === null
-  );
-}
-
-/** Share one bucket across the search and all sampled details. */
-export function createCanaryPacer(sourceCode: string): () => Promise<void> {
-  // The bucket starts full. A single token prevents a burst of four Der Standard pages.
-  const limiter = new PerDomainRateLimiter(sourceCode === 'derstandard' ? 1 : 12);
-  return async () => {
-    // Take the slot after jitter so a shorter delay cannot squeeze two requests together.
-    await pageNavigationDelay();
-    await limiter.waitForSlot(sourceCode);
-  };
-}
+import { HttpStatusError, type CaptureNavigation } from '@immoradar/scraper-core';
 
 /** A missing detail can be meaningful, but an error page is never a search result. */
 export function assertSearchResponse({ status, finalUrl }: CaptureNavigation): void {
