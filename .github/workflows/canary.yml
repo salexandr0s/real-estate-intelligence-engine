@@ -62,7 +62,7 @@ jobs:
               with socket.create_connection(("www.findmyhome.at", 443), timeout=12):
                   pass
           except TimeoutError:
-              message = "FindMyHome TCP connection timed out before HTTP. The second Ubuntu runner must complete the crawl."
+              message = "FindMyHome TCP connection timed out on Ubuntu before HTTP. The macOS fallback must complete the crawl."
               print(f"::warning::{message}")
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                   print(message, file=summary)
@@ -101,10 +101,12 @@ jobs:
     steps: *canary-steps
 
   findmyhome-retry:
-    name: canary (findmyhome, second runner)
+    name: canary (findmyhome, macOS fallback)
     needs: findmyhome
     if: needs.findmyhome.outputs.retry == 'true'
-    runs-on: ubuntu-latest
+    # A second Ubuntu runner can have the same unreachable route. Use the
+    # desktop target only if the first runner never made an HTTP request.
+    runs-on: macos-latest
     env:
       SOURCE: findmyhome
     steps: *canary-steps

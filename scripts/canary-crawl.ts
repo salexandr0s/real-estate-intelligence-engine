@@ -30,6 +30,7 @@ import {
   classifyScraperError,
   assertCanaryDetail,
   HttpStatusError,
+  isEmptyDocument,
   navigateForCapture,
   DEFAULT_BROWSER_CONTEXT_CONFIG,
   pickRandomViewport,
@@ -39,9 +40,17 @@ import {
 } from '@immoradar/scraper-core';
 import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@immoradar/contracts';
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
-import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import {
+  EmptyPageError,
+  throwIfBlockedSearchPage,
+} from '../apps/worker-scraper/src/page-errors.js';
 import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
-import { canRetrySearch } from './canary-navigation.js';
+import {
+  assertSearchResponse,
+  canRetrySearch,
+  navigationError,
+  reportedListingCount,
+} from './canary-navigation.js';
 
 const SUCCESS_THRESHOLD = 0.8;
 const MAX_DETAIL_SAMPLES = 3;
@@ -184,16 +193,13 @@ async function crawl(
     try {
       return await navigateForCapture(page, plan, { sourceCode, navigationTimeoutMs });
     } catch (error) {
-      if (
-        process.env.CANARY_RETRY_NO_RESPONSE !== 'true' ||
-        !canRetrySearch({ plan, phase, index, attempt, status, error })
-      )
-        throw error;
-
+      const retry =
+        process.env.CANARY_RETRY_NO_RESPONSE === 'true' &&
+        canRetrySearch({ plan, phase, index, attempt, status, error });
       // Cancel the outstanding GET before trying again in the same context. A response
       // arriving while the page closes also rules out a retry, even if it is a redirect.
-      await page.close();
-      if (status !== null) throw error;
+      if (retry) await page.close();
+      if (!retry || status !== null) throw navigationError(error, status, plan.url);
     } finally {
       page.off('response', onResponse);
       report({
@@ -235,8 +241,10 @@ async function crawl(
     await pageNavigationDelay();
     try {
       const nav = await navigate(plan, 'list', n);
+      assertSearchResponse(nav);
       const html = await page.content();
       report({ stage: 'list', index: n, ...pageShape(nav, plan, html) });
+      if (isEmptyDocument(html)) throw new EmptyPageError();
       const result = await adapter.extractDiscoveryPage({
         page,
         requestPlan: { ...plan, metadata: { ...plan.metadata, html } },
@@ -384,13 +392,15 @@ async function main(): Promise<void> {
   const successRate =
     counts.detailAttempted > 0 ? counts.detailCaptured / counts.detailAttempted : 0;
   const passed = successRate >= SUCCESS_THRESHOLD;
-  report({ stage: 'summary', ...counts, passed });
+  // An unanswered or refused first search tells us nothing about listing inventory.
+  const listingsFound = reportedListingCount(counts);
+  report({ stage: 'summary', ...counts, listingsFound, passed });
 
   console.log('\n=== Canary Crawl Report ===');
   console.log(`Source:           ${sourceCode}`);
   console.log(`Duration:         ${((Date.now() - startTime) / 1000).toFixed(1)}s`);
   console.log(`List pages:       ${counts.listPages}`);
-  console.log(`Listings found:   ${counts.listingsFound}`);
+  console.log(`Listings found:   ${listingsFound ?? 'unknown (no search page captured)'}`);
   console.log(`Detail attempted: ${counts.detailAttempted}`);
   console.log(`Detail captured:  ${counts.detailCaptured}`);
   console.log(`Success rate:     ${(successRate * 100).toFixed(0)}%`);
