@@ -31,6 +31,14 @@ FROM node:22.23.4-slim
 
 WORKDIR /app
 
+# Apply Debian security fixes to the affected runtime packages and their matching libraries.
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove --only-upgrade \
+        bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
+        libc-bin libc6 libpam-modules libpam-modules-bin libpam-runtime libpam0g \
+        libzstd1 login passwd zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
 # Remove package managers from the runtime image; the container only needs Node.js to start the API.
 RUN rm -rf \
     /usr/local/lib/node_modules/npm \
