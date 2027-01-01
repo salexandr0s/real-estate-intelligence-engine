@@ -26,13 +26,10 @@ export class DerStandardAdapter implements SourceAdapter<
   readonly parserVersion = 3;
 
   async buildDiscoveryRequests(_profile: CrawlProfile): Promise<RequestPlan[]> {
-    const url = new URL(SEARCH_PATH, BASE_URL);
-    url.searchParams.set('page', '1');
-
     // Only seed page 1 — the discovery worker follows nextPagePlan from parsers
     return [
       {
-        url: url.toString(),
+        url: new URL(SEARCH_PATH, BASE_URL).toString(),
         waitForSelector: 'a[href*="/detail/"]',
         waitForTimeout: 5000,
         metadata: { page: 1 },
