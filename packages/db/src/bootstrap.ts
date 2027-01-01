@@ -94,9 +94,12 @@ export const DEFAULT_SOURCE_SEEDS: readonly SourceSeed[] = [
     priority: 40,
     concurrencyLimit: 1,
     parserVersion: 2,
-    legalStatus: 'review_required',
-    isActive: true,
-    config: { crawlProfile: defaultCrawlProfile },
+    legalStatus: 'disabled',
+    isActive: false,
+    config: {
+      crawlProfile: defaultCrawlProfile,
+      disabledReason: 'Awaiting authorization for automated Der Standard access',
+    },
   },
   {
     code: 'findmyhome',

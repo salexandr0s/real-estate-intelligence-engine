@@ -7,8 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: 'Source code to canary (leave empty for all five enabled canaries)'
+        description: 'Run all four canaries or select one source'
         required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - willhaben
+          - immoscout24
+          - wohnnet
+          - findmyhome
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -24,12 +32,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep RE/MAX out of scheduled and manual crawls pending authorized access.
+        # Der Standard and RE/MAX are paused pending authorized access.
         source:
           - willhaben
           - immoscout24
           - wohnnet
-          - derstandard
 
     steps: &canary-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -71,7 +78,7 @@ jobs:
 
       - name: Run canary crawl for ${{ env.SOURCE }}
         id: crawl
-        if: (!inputs.source || inputs.source == env.SOURCE) && steps.connect.outputs.retry != 'true'
+        if: (!inputs.source || inputs.source == 'all' || inputs.source == env.SOURCE) && steps.connect.outputs.retry != 'true'
         run: npx tsx scripts/canary-crawl.ts --source "$SOURCE"
         timeout-minutes: 5
         env:
@@ -91,7 +98,7 @@ jobs:
 
   findmyhome:
     name: canary (findmyhome)
-    if: "!inputs.source || inputs.source == 'findmyhome'"
+    if: "!inputs.source || inputs.source == 'all' || inputs.source == 'findmyhome'"
     runs-on: ubuntu-latest
     env:
       SOURCE: findmyhome

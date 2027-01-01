@@ -273,6 +273,22 @@ describe('expiry candidates', () => {
     return { id, rawListingId, lastSeenAt: row!.last_seen_at, expiry, state };
   }
 
+  it('keeps the listing and its versions intact when the source pauses after selection', async () => {
+    await markOtherPageParsed();
+    const gone = await goneListing();
+    const before = await gone.state();
+    expect(await listings.findExpiryCandidates(7)).toMatchObject([{ id: gone.id }]);
+
+    await query('UPDATE sources SET is_active = FALSE WHERE id = $1', [sourceId]);
+    try {
+      expect(await listings.findExpiryCandidates(7)).toEqual([]);
+      expect(await gone.expiry()).toBe(false);
+      expect(await gone.state()).toEqual(before);
+    } finally {
+      await query('UPDATE sources SET is_active = TRUE WHERE id = $1', [sourceId]);
+    }
+  });
+
   it('expires on the existing raw row with its version, and leaves last_seen_at alone', async () => {
     await markOtherPageParsed();
     const gone = await goneListing();

@@ -150,10 +150,11 @@ describe('source gating', () => {
     const codes = (await sources.findActive()).map((source) => source.code);
     expect(codes).not.toContain('willhaben');
     expect(codes).not.toContain('openimmo');
+    expect(codes).not.toContain('derstandard');
     expect(codes).not.toContain('remax');
   });
 
-  it.each(['openimmo', 'remax'])(
+  it.each(['openimmo', 'derstandard', 'remax'])(
     'keeps %s disabled through individual and bulk resume',
     async (code) => {
       const source = await sources.findByCode(code);
