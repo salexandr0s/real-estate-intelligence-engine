@@ -15,7 +15,9 @@ env:
 
 jobs:
   canary:
-    runs-on: ubuntu-latest
+    # Keep FindMyHome on Linux using the desktop target's architecture.
+    # Some hosted x64 runners time out before a TCP connection is established.
+    runs-on: ${{ matrix.source == 'findmyhome' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
 
