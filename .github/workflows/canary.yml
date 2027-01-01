@@ -15,9 +15,7 @@ env:
 
 jobs:
   canary:
-    # Match the desktop runtime for FindMyHome. On hosted Ubuntu, its search
-    # repeatedly timed out before the first HTTP response.
-    runs-on: ${{ matrix.source == 'findmyhome' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
 
@@ -59,6 +57,21 @@ jobs:
           # Only the initial search GET can retry, and only if no response arrived.
           CANARY_RETRY_NO_RESPONSE: ${{ matrix.source == 'findmyhome' }}
           CANARY_REPORT_PATH: canary-${{ matrix.source }}.log
+
+      - name: Diagnose unanswered FindMyHome navigation
+        if: failure() && matrix.source == 'findmyhome' && steps.crawl.outcome == 'failure'
+        run: |
+          if jq -es '
+            [.[] | select(.stage == "navigation")] as $attempts |
+            ($attempts | length == 2) and
+            all($attempts[]; .phase == "list" and .index == 1 and .status == null) and
+            any(.[]; .stage == "list" and .errorClass == "transient_network")
+          ' canary-findmyhome.log >/dev/null; then
+            curl --disable --head --silent --show-error --output /dev/null \
+              --proto '=https' --connect-timeout 12 --max-time 25 \
+              --write-out 'HTTPS response=%{http_code} dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} first_byte=%{time_starttransfer} total=%{time_total} exit=%{exitcode}\n' \
+              'https://www.findmyhome.at/immo/wohnung-kaufen/wien'
+          fi
 
       - name: Upload canary report on failure
         if: failure() && steps.crawl.outcome == 'failure'
