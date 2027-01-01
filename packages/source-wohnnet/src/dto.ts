@@ -1,9 +1,10 @@
 import type { SourceRawListingBase } from '@immoradar/contracts';
 
-// -- JSON-LD Types (detail page uses Product schema) --------------------------
+// -- JSON-LD nodes on a Wohnnet detail page ----------------------------------
 
 export interface JsonLdOffer {
   '@type'?: string;
+  url?: string;
   price?: string | number;
   priceCurrency?: string;
   availability?: string;
@@ -16,12 +17,17 @@ export interface JsonLdProduct {
   description?: string;
   url?: string;
   image?: string | string[];
-  /** An array on live pages. */
   offers?: JsonLdOffer | JsonLdOffer[];
   brand?: {
     '@type'?: string;
     name?: string;
   };
+}
+
+export interface JsonLdListing {
+  floorSize?: { value?: number | string; unitCode?: string };
+  address?: { addressRegion?: string; postalCode?: string };
+  provider?: { name?: string };
 }
 
 // -- dataLayer type (embedded JS on detail page) ------------------------------

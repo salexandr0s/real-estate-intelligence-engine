@@ -15,7 +15,7 @@ describe('WohnnetAdapter', () => {
   it('has correct source metadata', () => {
     expect(adapter.sourceCode).toBe('wohnnet');
     expect(adapter.sourceName).toBe('wohnnet.at');
-    expect(adapter.parserVersion).toBe(2);
+    expect(adapter.parserVersion).toBe(3);
   });
 
   it('canonicalizes URLs correctly', () => {
@@ -367,6 +367,82 @@ describe('Detail page parsing', () => {
 
     // The discovery worker keys a sighting as `${sourceCode}:${externalId}`.
     expect(adapter.deriveSourceListingKey(capture)).toBe(`wohnnet:${item.externalId}`);
+  });
+});
+
+describe('Wohnnet detail identity and availability', () => {
+  const adapter = new WohnnetAdapter();
+  const url = 'https://www.wohnnet.at/immobilien/gartenwohnung-kauf-290000002?ref=search';
+  const graph = loadFixture('detail-graph.html');
+
+  it('reads the offer and property facts from separate nodes of the same listing', () => {
+    const detail = parseDetailPage(graph, url, 'wohnnet', adapter.parserVersion);
+    expect(detail.extractionStatus).toBe('captured');
+    expect(detail.availabilityStatus).toBe('available');
+    expect(adapter.deriveSourceListingKey(detail)).toBe('wohnnet:290000002');
+    expect(detail.payload).toMatchObject({
+      titleRaw: 'Gartenwohnung in Wien',
+      priceRaw: '351300',
+      livingAreaRaw: 63.04,
+      roomsRaw: '2',
+      propertyTypeRaw: 'Wohnung',
+      postalCodeRaw: '1210',
+      districtRaw: 'Floridsdorf',
+      brokerCompany: 'Beispiel GmbH',
+      images: ['https://www.wohnnet.at/bilder/example.jpg'],
+    });
+  });
+
+  it('keeps three decimal places in a numeric floor area distinct from thousands', () => {
+    const detail = parseDetailPage(
+      graph.replace('63.04', '63.125'),
+      url,
+      'wohnnet',
+      adapter.parserVersion,
+    );
+    expect(detail.payload.livingAreaRaw).toBe(63.125);
+  });
+
+  it.each([
+    [
+      'another listing',
+      graph
+        .replace(/<link rel="canonical"[^>]+>/, '')
+        .replaceAll('290000002', '290009999')
+        .replace('<h1 class="h4">', '<h1>Verkauft '),
+      'unknown',
+    ],
+    [
+      'an unrelated product',
+      graph.replace(/"url": "([^"]+)-290000002"/, '"url": "$1-290009999"'),
+      'unknown',
+    ],
+    [
+      'search results',
+      '<h1>Suchergebnis</h1><script>dataLayer = [{"page":"search"}];</script>',
+      'unknown',
+    ],
+    [
+      'a challenge',
+      graph.replace(/<title>.*?<\/title>/, '<title>Just a moment...</title>'),
+      'blocked',
+    ],
+    ['a removal notice', loadFixture('detail-sold.html'), 'removed'],
+    ['a service outage', '<h1>Dieser Dienst ist nicht mehr verfügbar.</h1>', 'unknown'],
+    ['a sold offer', graph.replace('InStock', 'SoldOut'), 'sold'],
+  ])('does not capture %s as an active listing', async (_label, html, status) => {
+    const ctx = {
+      page: null,
+      requestPlan: { url, metadata: { html } },
+      sourceCode: 'wohnnet',
+      scrapeRunId: 0,
+    };
+    const capture = await adapter.extractDetailPage(ctx);
+    expect(capture.extractionStatus).not.toBe('captured');
+    expect(capture.availabilityStatus).toBe(status);
+    expect(adapter.detectAvailability(ctx).status).toBe(status);
+    expect(capture.payload.statusRaw).not.toBe('active');
+    expect(capture.payload.priceRaw).toBeNull();
   });
 });
 

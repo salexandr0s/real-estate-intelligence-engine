@@ -66,16 +66,28 @@ interface JsonLdAgent {
   email?: string;
 }
 
-export function parseDetailPage(
-  html: string,
-  url: string,
-  sourceCode: string,
-  parserVersion: number,
-): DetailCapture<RemaxDetailDTO> {
+function readPage(document: string) {
+  // An interstitial can still carry the previous page's metadata. Keep only the requested ID.
+  const blocked = isChallengePage(document);
+  const html = blocked ? '' : document;
   const jsonLdBlocks = parseJsonLdBlocks(html);
   const product =
     findJsonLdByType<JsonLdProduct>(jsonLdBlocks, 'RealEstateListing') ??
     findJsonLdByType<JsonLdProduct>(jsonLdBlocks, 'Product');
+  const offers = offersOf(product, jsonLdBlocks);
+  const availability: SourceAvailability = blocked
+    ? { status: 'blocked' }
+    : listingAvailability(html, offers);
+  return { html, jsonLdBlocks, product, offers, availability };
+}
+
+export function parseDetailPage(
+  document: string,
+  url: string,
+  sourceCode: string,
+  parserVersion: number,
+): DetailCapture<RemaxDetailDTO> {
+  const { html, jsonLdBlocks, product, offers, availability } = readPage(document);
   const accommodation =
     findJsonLdByType<JsonLdAccommodation>(jsonLdBlocks, 'Apartment') ??
     findJsonLdByType<JsonLdAccommodation>(jsonLdBlocks, 'House') ??
@@ -86,12 +98,8 @@ export function parseDetailPage(
   // Extract ID from URL query param `id=NNNNN`
   const remaxId = extractIdFromUrl(url) ?? '';
 
-  // Don't bail — HTML fallbacks (H1, factsheet table) may still provide data
-  // even when JSON-LD and dataLayer are absent.
-
   // -- JSON-LD Product data --------------------------------------------------
-  const offer = offersOf(product, jsonLdBlocks)[0] ?? null;
-  const priceFromLd = ldPrice(offer?.price);
+  const priceFromLd = ldPrice(offers[0]?.price);
   const imagesFromLd = toStringList(product?.image);
   // Latitude and longitude come as a pair from one node: the listing's own geo, else the
   // Apartment or House.
@@ -107,8 +115,6 @@ export function parseDetailPage(
   const commission = parseCommission(html);
 
   // -- Merge sources ---------------------------------------------------------
-  const titleRaw = product?.name ?? extractH1(html) ?? null;
-
   const priceRaw =
     priceFromLd ?? (facts['Kaufpreis'] ? parseAustrianPrice(facts['Kaufpreis']) : null);
 
@@ -145,6 +151,13 @@ export function parseDetailPage(
 
   const immoId = dataLayer?.immoId ?? null;
 
+  // A maintenance heading or a sold notice alone is never a listing title.
+  const hasDetails = immoId || priceRaw || roomsRaw || livingAreaNorm || usableAreaNorm;
+  const titleRaw =
+    hasDetails && availability.status !== 'not_found'
+      ? (typeof product?.name === 'string' && product.name.trim()) || extractH1(html)
+      : null;
+
   const contactName = agent?.name ?? htmlAgent.name ?? dataLayer?.maklerName ?? null;
   const agentCompany = agent?.worksFor?.name ?? htmlAgent.company ?? null;
   const agentPhone = agent?.telephone ?? htmlAgent.phone ?? null;
@@ -180,7 +193,12 @@ export function parseDetailPage(
     yearBuiltRaw,
     propertyTypeRaw,
     operationTypeRaw,
-    statusRaw: 'available',
+    // Keep an offer's status in the raw snapshot. Ingestion decides whether a rented
+    // headline is a lifecycle change, since a flat for sale can have a tenant.
+    statusRaw:
+      titleRaw && ['unknown', 'reserved', 'rented'].includes(availability.status)
+        ? null
+        : availability.status,
     heatingTypeRaw,
     conditionRaw,
     energyCertificateRaw,
@@ -209,7 +227,9 @@ export function parseDetailPage(
     extractedAt: new Date().toISOString(),
     payload,
     parserVersion,
-    extractionStatus: payload.titleRaw ? 'captured' : 'parse_failed',
+    availabilityStatus: availability.status,
+    extractionStatus:
+      availability.status === 'blocked' ? 'blocked' : titleRaw ? 'captured' : 'parse_failed',
   };
 }
 
@@ -220,14 +240,13 @@ export function parseDetailPage(
  * then German-language notices in the title and h1.
  */
 export function detectDetailAvailability(html: string): SourceAvailability {
-  // 1. The listing's offer, when it states an availability
-  const jsonLdBlocks = parseJsonLdBlocks(html);
-  const listing =
-    findJsonLdByType<JsonLdProduct>(jsonLdBlocks, 'RealEstateListing') ??
-    findJsonLdByType<JsonLdProduct>(jsonLdBlocks, 'Product');
+  return readPage(html).availability;
+}
 
+function listingAvailability(html: string, offers: JsonLdOffer[]): SourceAvailability {
+  // 1. The listing's offer, when it states an availability
   const availability =
-    offersOf(listing, jsonLdBlocks)
+    offers
       .map((offer) => offer.availability)
       .find((value): value is string => typeof value === 'string') ?? '';
   if (/SoldOut/i.test(availability)) return { status: 'sold' };
@@ -237,14 +256,17 @@ export function detectDetailAvailability(html: string): SourceAvailability {
   // 2. German-language notices. Similar-listing teasers and footers on live pages also say
   // "verkauft" or "vermietet", so only the title and h1 count.
   const headline = headlineText(html);
-  if (/nicht\s+verf[u\u00FC]gbar|nicht\s+gefunden/i.test(headline)) return { status: 'not_found' };
+  if (
+    /\b(?:objekt|immobilie|inserat|angebot)\b[^\n]*\bnicht (?:mehr )?(?:verf[uü]gbar|gefunden)\b/i.test(
+      headline,
+    )
+  ) {
+    return { status: 'not_found' };
+  }
   const notices = headlineNotices(headline);
   if (notices.has('sold')) return { status: 'sold' };
   if (notices.has('reserved')) return { status: 'reserved' };
   if (notices.has('rented')) return { status: 'rented' };
-
-  // 3. A challenge page carries no listing data, so only a page without any is checked
-  if (!listing && isChallengePage(html)) return { status: 'blocked' };
 
   // Without a stated availability or a notice, the page says nothing either way.
   return { status: 'unknown' };
