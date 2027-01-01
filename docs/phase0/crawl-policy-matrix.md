@@ -7,14 +7,16 @@
 | willhaben | 10 | 1 | 2–7 | 15 | 10 | browser | approved* |
 | immoscout24 | 8 | 1 | 2–7 | 30 | 20 | browser | review_required |
 | wohnnet | 15 | 1 | 2–7 | 30 | 30 | browser | review_required |
-| derstandard | 12 | 1 | 2–7 | 60 | 40 | browser | review_required |
+| derstandard | 12 | 1 | 2–7 | 60 | 40 | browser | disabled |
 | findmyhome | 15 | 1 | 2–7 | 60 | 50 | browser | review_required |
-| remax | 10 | 1 | 2–7 | 60 | 60 | browser | review_required |
+| remax | 10 | 1 | 2–7 | 60 | 60 | browser | disabled |
 | openimmo | — | — | — | — | 999 | — | disabled |
 
 *\*Pending manual robots.txt verification in a real browser.*
 
-**Priority**: Lower number = higher priority. Determines scheduling order when multiple sources are due.
+The scheduler skips [Der Standard](../runbooks/derstandard-access.md) and [RE/MAX](../runbooks/remax-wohnnet.md) pending authorization. Their stored intervals do not schedule requests.
+
+Lower priority numbers run first when several sources are due.
 
 ---
 
@@ -76,9 +78,9 @@ At the configured intervals:
 | willhaben | 96 | 480 | ~2,400 (with heavy dedup) |
 | immoscout24 | 48 | 240 | ~1,200 |
 | wohnnet | 48 | 240 | ~1,200 |
-| derstandard | 24 | 120 | ~600 |
+| derstandard | 0 | 0 | Paused |
 | findmyhome | 24 | 120 | ~600 |
-| remax | 24 | 120 | ~600 |
+| remax | 0 | 0 | Paused |
 
 These are upper bounds — actual unique new listings will be much lower due to deduplication. Raw snapshot observation counts will track re-observation frequency.
 
