@@ -31,12 +31,9 @@ import {
 } from '@immoradar/scraper-core';
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { createPipeline } from '../apps/worker-processing/src/pipeline-factory.js';
-import type {
-  CrawlProfile,
-  DetailCapture,
-  RequestPlan,
-  SourceRawListingBase,
-} from '@immoradar/contracts';
+import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import { CliScrapeOutcome, ingestCliDetail } from './scrape-outcome.js';
+import type { CrawlProfile, RequestPlan } from '@immoradar/contracts';
 import { sources, scrapeRuns, closePool } from '@immoradar/db';
 
 const log = createLogger('scrape-cli');
@@ -85,7 +82,7 @@ async function main(): Promise<void> {
   const adapter = getAdapter(sourceCode);
 
   if (dryRun) {
-    log.info('DRY RUN mode — will parse but not persist');
+    log.info('Dry run will parse pages without ingesting listings');
   }
 
   // 3. Create scrape run
@@ -160,6 +157,7 @@ async function main(): Promise<void> {
 
     let currentPlan: RequestPlan | null = discoveryPlans[0] ?? null;
     let pagesProcessed = 0;
+    const outcome = new CliScrapeOutcome(runCtx);
 
     while (currentPlan !== null && pagesProcessed < maxPages) {
       if (circuitBreaker.isOpen(sourceCode)) {
@@ -189,6 +187,7 @@ async function main(): Promise<void> {
           scrapeRunId: run.id,
         });
 
+        throwIfBlockedSearchPage(discoveryResult.items.length, html);
         for (const item of discoveryResult.items) {
           const payload = item.summaryPayload as Record<string, unknown>;
           allDiscoveredItems.push({
@@ -211,10 +210,9 @@ async function main(): Promise<void> {
           currentPlan = null;
         }
       } catch (err) {
-        const errorClass = classifyScraperError(err);
+        const errorClass = outcome.recordFailure(err);
         circuitBreaker.recordFailure(sourceCode, errorClass);
         log.error(`Discovery page failed: ${currentPlan?.url}`, { errorClass });
-        runCtx.incrementMetric('http4xx');
         currentPlan = null; // Stop on error
       }
     }
@@ -226,9 +224,9 @@ async function main(): Promise<void> {
     // 8. Detail phase
     let ingested = 0;
     let skipped = 0;
-    let failed = 0;
 
     for (const item of allDiscoveredItems) {
+      if (outcome.blocked) break;
       if (circuitBreaker.isOpen(sourceCode)) {
         log.warn('Circuit breaker open, stopping detail scraping');
         break;
@@ -268,36 +266,41 @@ async function main(): Promise<void> {
         }
 
         // Extract detail
-        const detailCapture = await adapter.extractDetailPage({
+        const detailContext = {
           page,
           requestPlan: { url: detailUrl, metadata: { html } },
           sourceCode,
           scrapeRunId: run.id,
-        });
+        };
+        const detailCapture = await adapter.extractDetailPage(detailContext);
+        if (detailNavigation.status === 404 || detailNavigation.status === 410) {
+          detailCapture.availabilityStatus ??= adapter.detectAvailability(detailContext).status;
+        }
 
         // Set sourceListingKeyCandidate
         detailCapture.sourceListingKeyCandidate = adapter.deriveSourceListingKey(detailCapture);
         detailCapture.discoveryUrl = item.discoveryUrl;
-        detailCapture.responseStatus = detailNavigation.status;
         detailCapture.htmlStorageKey = htmlKey ?? null;
 
         const payload = detailCapture.payload as Record<string, unknown>;
         const title = (payload.titleRaw as string) ?? item.title;
 
-        if (dryRun) {
+        const result = await ingestCliDetail(
+          dryRun ? null : pipeline,
+          detailCapture,
+          detailNavigation.status,
+          source.id,
+          run.id,
+          item.externalId,
+        );
+        if (!result) {
           log.info(`[DRY RUN] Parsed: ${title}`);
           ingested++;
           continue;
         }
 
-        // Feed through pipeline
-        const result = await pipeline.ingestDetailCapture(
-          detailCapture as DetailCapture<SourceRawListingBase>,
-          source.id,
-          run.id,
-        );
-
-        const status = result.normalization.isNew ? 'NEW' : 'UPDATED';
+        const { isNew, versionReason } = result.normalization;
+        const status = isNew ? 'NEW' : versionReason ? 'UPDATED' : 'UNCHANGED';
         const score = result.scoring?.overallScore ?? null;
 
         log.info(`${status}: ${title}`, {
@@ -319,18 +322,17 @@ async function main(): Promise<void> {
             errorClass,
             error: err instanceof Error ? err.message : String(err),
           });
-          failed++;
+          outcome.recordFailure(err);
         }
       }
     }
 
     // 9. Finish scrape run
     const metrics = runCtx.getMetrics();
-    const finalStatus =
-      ingested === 0 && failed > 0 ? 'failed' : failed > 0 ? 'partial' : 'succeeded';
-
-    await scrapeRuns.finish(run.id, finalStatus, metrics);
-    if (!dryRun) {
+    const finalStatus = outcome.finish(ingested);
+    const failed = outcome.failed;
+    const finished = await scrapeRuns.finish(run.id, finalStatus, metrics, outcome.cause);
+    if (!dryRun && finished) {
       await sources.applyRunOutcome(source.id, finalStatus, new Date());
     }
 
@@ -340,7 +342,7 @@ async function main(): Promise<void> {
     console.log(`Source:       ${sourceCode}`);
     console.log(`Duration:     ${duration}`);
     console.log(`Discovered:   ${allDiscoveredItems.length}`);
-    console.log(`Ingested:     ${ingested}`);
+    console.log(dryRun ? `Parsed:       ${ingested}` : `Ingested:     ${ingested}`);
     console.log(`Skipped:      ${skipped}`);
     console.log(`Failed:       ${failed}`);
     console.log(`Pages:        ${metrics.pagesFetched}`);
