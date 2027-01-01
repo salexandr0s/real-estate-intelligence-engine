@@ -48,17 +48,19 @@ jobs:
         run: npx playwright install chromium
 
       - name: Run canary crawl for ${{ matrix.source }}
+        id: crawl
         if: ${{ !inputs.source || inputs.source == matrix.source }}
         run: npx tsx scripts/canary-crawl.ts --source ${{ matrix.source }}
         timeout-minutes: 5
         env:
           NODE_ENV: production
+          CANARY_REPORT_PATH: canary-${{ matrix.source }}.log
 
       - name: Upload canary report on failure
-        if: failure()
+        if: failure() && steps.crawl.outcome == 'failure'
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
           name: canary-${{ matrix.source }}
-          path: canary-*.log
+          path: canary-${{ matrix.source }}.log
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: warn
