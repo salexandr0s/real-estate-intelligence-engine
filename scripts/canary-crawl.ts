@@ -40,6 +40,7 @@ import {
 import type { CrawlProfile, DiscoveryItem, RequestPlan, SourceAdapter } from '@immoradar/contracts';
 import { getAdapter } from '../apps/worker-scraper/src/adapter-registry.js';
 import { throwIfBlockedSearchPage } from '../apps/worker-scraper/src/page-errors.js';
+import { assertDiagnosticSourceEnabled } from './diagnostic-sources.js';
 
 const SUCCESS_THRESHOLD = 0.8;
 const MAX_DETAIL_SAMPLES = 3;
@@ -280,6 +281,7 @@ async function crawl(
 
 async function main(): Promise<void> {
   const { sourceCode, pages } = parseArgs();
+  assertDiagnosticSourceEnabled(sourceCode);
   const config = loadCanaryConfig();
 
   let adapter: SourceAdapter<unknown, unknown>;

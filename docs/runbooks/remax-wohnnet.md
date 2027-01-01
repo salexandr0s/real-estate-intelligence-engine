@@ -15,7 +15,16 @@ Neither run had downloadable artifacts. The upload step looked for `canary-*.log
 
 Both searches stopped with `soft_anti_bot` before any detail requests. Confidence in the block classification is high. The logs omit the response code. Zero results here say nothing about inventory.
 
-Keep the failure visible and leave production ingestion paused. Parser v4 checks for a challenge before interpreting a heading or cached offer, including a stale sold notice. A heading alone cannot create a listing. The patch grants no access and adds no retries.
+Keep ingestion paused until access is authorized. Parser v4 checks for a challenge before interpreting a heading or cached offer, including a stale sold notice. A heading alone cannot create a listing.
+
+New databases set RE/MAX to inactive with legal status `disabled`. Migration 032 applies the same pause to existing `review_required` rows. It preserves explicit approvals, prior legal pauses and other sources. Neither individual nor bulk resume can activate a legally disabled source. The scheduled canaries and standalone diagnostics omit RE/MAX.
+
+After deployment, check the target database with this read-only query. A paused row should show `is_active = false` and `legal_status = 'disabled'`. Publishing container images does not apply the migration. Avoid running `db:seed` on an existing installation because it overwrites source settings.
+
+```sql
+SELECT code, is_active, legal_status, config->>'disabledReason' AS reason
+FROM sources WHERE code = 'remax';
+```
 
 ### Wohnnet
 
@@ -23,7 +32,7 @@ All six samples returned HTTP 200 and matched the discovery key. The key can com
 
 Current pages use `#attributes-eckdaten` and `#description-text`. The previous parser expected a standalone Product or listing fields in the data layer. Parser v3 joins Product offers and RealEstateListing facts in the JSON-LD graph by listing ID. It reads rooms and transaction type from the page summary and keeps the old markup paths. Conflicting IDs and generic redirect pages cannot supply availability for the requested listing.
 
-Two local read-only checks on January 1, 2027 each found 20 items and captured three matching details with prices, areas and rooms. Confidence is high for the current layout. A run from the GitHub runner is still needed to check that environment.
+Two local read-only checks on January 1, 2027 each found 20 items and captured three matching details with prices, areas and rooms. The [main-branch canaries](https://github.com/salexandr0s/real-estate-intelligence-engine/actions/runs/53148928584) also passed for Wohnnet and the four other enabled sites.
 
 ## Listing status safeguards
 
@@ -33,7 +42,7 @@ The processing worker previously counted failed HTTP 200 parses toward eventual 
 - A genuine HTTP 404 or 410 can withdraw the requested listing. Ignore suggested properties on the error page. An explicit sale or removal notice can update just the status of an existing listing. A tenant in a property offered for sale does not retire it.
 - The command-line crawlers report failed discovery and unusable details. They only report an update when a listing version changed.
 
-This patch leaves source switches, historical statuses and previous expiry counters untouched. Review any suspected historical change against its original snapshot and later successful sightings before correcting it.
+Historical listing statuses and previous expiry counters remain untouched. Review any suspected historical change against its original snapshot and later successful sightings before correcting it.
 
 ## Authorized RE/MAX access
 

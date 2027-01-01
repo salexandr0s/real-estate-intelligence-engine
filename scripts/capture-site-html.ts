@@ -12,6 +12,7 @@ import { chromium } from 'playwright';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { navigateForCapture } from '@immoradar/scraper-core';
+import { assertDiagnosticSourceEnabled, diagnosticSourceEnabled } from './diagnostic-sources.js';
 
 const SITES: Record<string, { discoveryUrl: string; name: string }> = {
   immoscout24: {
@@ -197,15 +198,17 @@ async function findDetailLink(
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const enabledSites = Object.keys(SITES).filter(diagnosticSourceEnabled);
   let sourceCodes: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--source' && args[i + 1]) {
-      sourceCodes.push(args[i + 1]!);
-      i++;
+      const code = args[++i]!;
+      assertDiagnosticSourceEnabled(code);
+      sourceCodes.push(code);
     }
     if (args[i] === '--all') {
-      sourceCodes = Object.keys(SITES);
+      sourceCodes = [...enabledSites];
     }
   }
 
@@ -213,7 +216,7 @@ async function main(): Promise<void> {
     console.log(
       'Usage: npx tsx scripts/capture-site-html.ts --source <code> [--source <code2>] | --all',
     );
-    console.log('Available sources:', Object.keys(SITES).join(', '));
+    console.log('Available sources:', enabledSites.join(', '));
     process.exit(1);
   }
 
