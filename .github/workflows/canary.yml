@@ -13,13 +13,14 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+permissions:
+  contents: read
+
 jobs:
   canary:
-    # FindMyHome intermittently times out at TCP connect on the ubuntu-latest pool.
-    runs-on: ${{ matrix.source == 'findmyhome' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    permissions:
-      contents: read
-
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: ${{ matrix.source }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,9 +30,8 @@ jobs:
           - immoscout24
           - wohnnet
           - derstandard
-          - findmyhome
 
-    steps:
+    steps: &canary-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
@@ -48,22 +48,63 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install chromium
 
-      - name: Run canary crawl for ${{ matrix.source }}
+      # Some hosted runners resolve FindMyHome but never complete the TCP handshake.
+      # Check once before HTTP. Only a connect timeout can move the crawl to another job.
+      - name: Check FindMyHome connectivity
+        if: env.CHECK_CONNECTIVITY == 'true'
+        id: connect
+        shell: python
+        run: |
+          import os
+          import socket
+
+          try:
+              with socket.create_connection(("www.findmyhome.at", 443), timeout=12):
+                  pass
+          except TimeoutError:
+              message = "FindMyHome TCP connection timed out before HTTP. The second Ubuntu runner must complete the crawl."
+              print(f"::warning::{message}")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print(message, file=summary)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print("retry=true", file=outputs)
+
+      - name: Run canary crawl for ${{ env.SOURCE }}
         id: crawl
-        if: ${{ !inputs.source || inputs.source == matrix.source }}
-        run: npx tsx scripts/canary-crawl.ts --source ${{ matrix.source }}
+        if: (!inputs.source || inputs.source == env.SOURCE) && steps.connect.outputs.retry != 'true'
+        run: npx tsx scripts/canary-crawl.ts --source "$SOURCE"
         timeout-minutes: 5
         env:
           NODE_ENV: production
           # Only the initial search GET can retry, and only if no response arrived.
-          CANARY_RETRY_NO_RESPONSE: ${{ matrix.source == 'findmyhome' }}
-          CANARY_REPORT_PATH: canary-${{ matrix.source }}.log
+          CANARY_RETRY_NO_RESPONSE: ${{ env.SOURCE == 'findmyhome' }}
+          CANARY_REPORT_PATH: canary-${{ env.SOURCE }}.log
 
       - name: Upload canary report on failure
         if: failure() && steps.crawl.outcome == 'failure'
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: canary-${{ matrix.source }}
-          path: canary-${{ matrix.source }}.log
+          name: canary-${{ env.SOURCE }}
+          path: canary-${{ env.SOURCE }}.log
           retention-days: 14
           if-no-files-found: warn
+
+  findmyhome:
+    name: canary (findmyhome)
+    if: "!inputs.source || inputs.source == 'findmyhome'"
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: findmyhome
+      CHECK_CONNECTIVITY: 'true'
+    outputs:
+      retry: ${{ steps.connect.outputs.retry }}
+    steps: *canary-steps
+
+  findmyhome-retry:
+    name: canary (findmyhome, second runner)
+    needs: findmyhome
+    if: needs.findmyhome.outputs.retry == 'true'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: findmyhome
+    steps: *canary-steps
