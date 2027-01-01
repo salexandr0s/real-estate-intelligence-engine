@@ -25,8 +25,6 @@ import type { Browser, BrowserContext, Response } from 'playwright';
 
 import { loadCanaryConfig } from '@immoradar/config';
 import {
-  PerDomainRateLimiter,
-  pageNavigationDelay,
   classifyScraperError,
   assertCanaryDetail,
   HttpStatusError,
@@ -43,6 +41,7 @@ import {
   assertSearchResponse,
   canaryBrowserProfile,
   canRetrySearch,
+  createCanaryPacer,
   reportedListingCount,
 } from './canary-navigation.js';
 
@@ -156,7 +155,7 @@ async function crawl(
     detailAttempted: 0,
     detailCaptured: 0,
   };
-  const rateLimiter = new PerDomainRateLimiter(12);
+  const waitForNavigation = createCanaryPacer(sourceCode);
   async function openPage() {
     const newPage = await context.newPage();
     newPage.setDefaultTimeout(30_000);
@@ -211,8 +210,7 @@ async function crawl(
     }
 
     console.warn('Search timed out before any response. Retrying once in the same session.');
-    await rateLimiter.waitForSlot(sourceCode);
-    await pageNavigationDelay();
+    await waitForNavigation();
     page = await openPage();
     return navigate(plan, phase, index, attempt + 1);
   }
@@ -234,8 +232,7 @@ async function crawl(
     const plan: RequestPlan = next;
     next = null; // A failed or empty page ends the crawl, as in the discovery worker
 
-    await rateLimiter.waitForSlot(sourceCode);
-    await pageNavigationDelay();
+    await waitForNavigation();
     try {
       const nav = await navigate(plan, 'list', n);
       assertSearchResponse(nav);
@@ -274,8 +271,7 @@ async function crawl(
     const n = index + 1;
     counts.detailAttempted++;
 
-    await rateLimiter.waitForSlot(sourceCode);
-    await pageNavigationDelay();
+    await waitForNavigation();
     try {
       const plan = (await adapter.buildDetailRequest(item)) ?? { url: item.detailUrl };
       const nav = await navigate(plan, 'detail', n);

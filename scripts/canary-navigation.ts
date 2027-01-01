@@ -1,6 +1,8 @@
 import type { RequestPlan } from '@immoradar/contracts';
 import {
   HttpStatusError,
+  PerDomainRateLimiter,
+  pageNavigationDelay,
   pickRandomUserAgent,
   pickRandomViewport,
   type CaptureNavigation,
@@ -11,6 +13,17 @@ import type { BrowserContextOptions } from 'playwright';
 export function canaryBrowserProfile(sourceCode: string): BrowserContextOptions {
   if (sourceCode === 'derstandard') return {};
   return { viewport: pickRandomViewport(), userAgent: pickRandomUserAgent() };
+}
+
+/** Share one bucket across the search and all sampled details. */
+export function createCanaryPacer(sourceCode: string): () => Promise<void> {
+  // The bucket starts full. A single token prevents a burst of four Der Standard pages.
+  const limiter = new PerDomainRateLimiter(sourceCode === 'derstandard' ? 1 : 12);
+  return async () => {
+    // Take the slot after jitter so a shorter delay cannot squeeze two requests together.
+    await pageNavigationDelay();
+    await limiter.waitForSlot(sourceCode);
+  };
 }
 
 /** A missing detail can be meaningful, but an error page is never a search result. */

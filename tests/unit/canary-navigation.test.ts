@@ -1,10 +1,44 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertSearchResponse,
   canaryBrowserProfile,
   canRetrySearch,
+  createCanaryPacer,
   reportedListingCount,
 } from '../../scripts/canary-navigation.js';
+
+describe('canary pacing', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function navigationTimes(sourceCode: string) {
+    vi.useFakeTimers({ now: 0 });
+    const wait = createCanaryPacer(sourceCode);
+    const times: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const waiting = wait();
+      await vi.runAllTimersAsync();
+      await waiting;
+      times.push(Date.now());
+    }
+    return times;
+  }
+
+  it('spaces the search and three Der Standard details a minute apart', async () => {
+    const times = await navigationTimes('derstandard');
+    for (let i = 1; i < times.length; i++) {
+      expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(60_000);
+    }
+    expect(times[3]).toBeLessThan(190_000);
+  });
+
+  it('keeps ordinary two-to-seven-second delays for FindMyHome', async () => {
+    const times = await navigationTimes('findmyhome');
+    expect(times[3]).toBeGreaterThanOrEqual(8_000);
+    expect(times[3]).toBeLessThanOrEqual(28_000);
+  });
+});
 
 describe('canary search results', () => {
   const search = { selectorFound: false, finalUrl: 'https://example.test/search' };
